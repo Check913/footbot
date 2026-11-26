@@ -19,3 +19,6 @@ tools/probe_*.py
 *.log
 .DS_Store
 Thumbs.db
+
+# bases de test locales
+data_test/
