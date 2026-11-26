@@ -1,0 +1,53 @@
+{
+  "timezone": "Europe/Paris",
+  "database_path": "data/footbot.sqlite3",
+  "log_path": "logs/footbot.log",
+  "log_level": "INFO",
+  "telegram": {
+    "bot_token": "COLLEZ_ICI_VOTRE_TOKEN_TELEGRAM",
+    "chat_id": null,
+    "min_interval_s": 3.0
+  },
+  "http": {
+    "timeout_s": 25,
+    "retries": 4,
+    "backoff_base_s": 1.8,
+    "per_host_min_interval_s": 2.2,
+    "respect_robots": true
+  },
+  "sources": {
+    "fdata": {
+      "enabled": true,
+      "divisions": ["E0", "E1", "D1", "I1", "SP1", "F1", "B1", "N1", "P1", "T1", "G1"],
+      "history_seasons": ["2627", "2526"]
+    },
+    "espn": {
+      "enabled": true,
+      "slugs": ["eng.1", "eng.2", "esp.1", "ita.1", "ger.1", "fra.1",
+                "ned.1", "por.1", "tur.1", "sco.1", "bel.1", "bra.1", "arg.1",
+                "usa.1", "mex.1", "uefa.champions", "uefa.europa", "uefa.europa.conf"]
+    },
+    "sofascore": {"enabled": true, "priority": 20},
+    "transfermarkt": {"enabled": false}
+  },
+  "analysis": {
+    "min_edge": 0.04,
+    "min_ev": 0.03,
+    "min_completeness": 0.55,
+    "min_history_matches": 6,
+    "xg_weight": 0.65,
+    "rho_dixon_coles": -0.05,
+    "home_adv_factor": 1.15,
+    "kelly_fraction": 0.25,
+    "max_stake_units": 2.0,
+    "max_matches_analyzed_per_cycle": 80
+  },
+  "schedule": {
+    "discover_cron": "08:05",
+    "cycle_seconds": 60,
+    "analyze_window_hours": 30,
+    "send_window_hours": 12,
+    "lineups_window_hours": 6,
+    "results_cron": "23:45"
+  }
+}

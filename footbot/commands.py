@@ -1,0 +1,303 @@
+# -*- coding: utf-8 -*-
+"""Commandes Telegram de controle. Le bot reste 100% autonome : Telegram sert
+uniquement a RECLAMER vite l'information (etat, analyses, resultats) et a
+forcer un cycle immediat. Aucune action ne requiert l'utilisateur.
+
+Securite : seules les mises a jour provenant du chat_id configure sont traitees ;
+toute autre origine est ignoree (journalisee).
+
+Commandes : /start /help /status /today /recs /match <texte|id> /stats
+            /health /config /once
+"""
+import json
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from .evidence import WEIGHTS
+
+HELP = """FootBot — commandes (bot 100% autonome, Telegram = telecommande)
+/status — etat general : dernier cycle, sources, Elo, file d'envoi
+/today — matchs du jour (locaux) avec cotes disponibles
+/recs — dernieres recommandations (envoyees / en attente)
+/match <equipe ou id> — analyse detaillee d'un match
+/stats — volumetrie DB + top Elo interne
+/health — sante des sources (ok/erreurs)
+/config — parametres actifs (token masque)
+/once — force un cycle complet immediat
+/aide identique a /help"""
+
+
+class Commands:
+    def __init__(self, cfg, db, bot, log):
+        self.cfg = cfg
+        self.db = db
+        self.bot = bot
+        self.log = log
+        self.tz = ZoneInfo(cfg.get("timezone", "Europe/Paris"))
+        self._offset = int(db.kv_get("tg_offset") or 0)
+
+    # ---------------- polling ----------------
+    def poll(self) -> int:
+        """Traite les mises a jour Telegram ; retourne le nb de commandes executees."""
+        data = self.bot.get_updates(offset=self._offset, timeout=2, limit=10)
+        if not data:
+            return 0
+        n = 0
+        for upd in data.get("result", []):
+            try:
+                self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
+            except (TypeError, ValueError):
+                continue
+            try:
+                if self.handle(upd):
+                    n += 1
+            except Exception:
+                self.log.exception("Commande en erreur")
+        self.db.kv_set("tg_offset", self._offset)
+        return n
+
+    # ---------------- securite ----------------
+    def _allowed(self, chat_id) -> bool:
+        allowed = self.cfg.get("telegram.chat_id") or self.db.kv_get("telegram_chat_id")
+        if allowed is None:
+            return False
+        return str(chat_id) == str(allowed)
+
+    # ---------------- routage ----------------
+    def handle(self, upd: dict) -> bool:
+        msg = upd.get("message") or {}
+        text = (msg.get("text") or "").strip()
+        chat_id = (msg.get("chat") or {}).get("id")
+        if not text or not text.startswith("/") or chat_id is None:
+            return False
+        if not self._allowed(chat_id):
+            self.log.warning("Commande refusee : chat non autorise (%s)", chat_id)
+            return False
+        parts = text.split(maxsplit=1)
+        cmd = parts[0].split("@")[0].lower()
+        arg = (parts[1] if len(parts) > 1 else "").strip()
+        handler = {
+            "/start": self.cmd_help, "/help": self.cmd_help, "/aide": self.cmd_help,
+            "/status": self.cmd_status, "/today": self.cmd_today,
+            "/recs": self.cmd_recs, "/match": self.cmd_match,
+            "/stats": self.cmd_stats, "/health": self.cmd_health,
+            "/config": self.cmd_config, "/once": self.cmd_once,
+        }.get(cmd)
+        if handler is None:
+            reply = f"Commande inconnue : {cmd}\n\n{HELP}"
+        else:
+            try:
+                reply = handler(arg)
+            except Exception as e:
+                self.log.exception("Handler %s", cmd)
+                reply = f"Erreur interne sur {cmd} : {e!r}"
+        self.bot.send(reply, parse_mode=None)
+        return True
+
+    # ---------------- utilitaires ----------------
+    @staticmethod
+    def _cap(text: str, limit: int = 3800) -> str:
+        if len(text) <= limit:
+            return text
+        return text[:limit] + "\n…(tronque)"
+
+    def _now_local(self) -> datetime:
+        return datetime.now(self.tz)
+
+    def _fmt_ko(self, ko_iso: Optional[str]) -> str:
+        try:
+            ko = datetime.fromisoformat(ko_iso)
+            return ko.astimezone(self.tz).strftime("%d/%m %H:%M")
+        except Exception:
+            return "horaire inconnu"
+
+    # ---------------- commandes ----------------
+    def cmd_help(self, arg: str = "") -> str:
+        return HELP
+
+    def cmd_status(self, arg: str = "") -> str:
+        now = datetime.now(timezone.utc)
+        lines = [f"🤖 FootBot — {self._now_local().strftime('%d/%m %H:%M')} (heure FR)"]
+
+        last = self.db.kv_get("last_cycle_summary")
+        if last:
+            lines.append(f"\nDernier cycle : {last.get('cycle_at', '?')}")
+            for k in ("discover", "collect", "analyze"):
+                if last.get(k):
+                    lines.append(f"  {k}: {json.dumps(last[k], ensure_ascii=False)}")
+        else:
+            lines.append("\nDernier cycle : inconnu (redemarrage recent ?)")
+
+        elos = self.db.kv_get("internal_elos") or {}
+        if elos:
+            lines.append(f"Elo interne : {elos.get('n_teams', '?')} equipes "
+                         f"(calcule {str(elos.get('computed_at', '?'))[:19]})")
+
+        pending = self.db.query(
+            """SELECT COUNT(*) AS n FROM recommendations r JOIN matches m
+               ON m.match_id = r.match_id WHERE m.kickoff_utc >= ?""",
+            (now.isoformat(),))[0]["n"]
+        unsent = self.db.query(
+            """SELECT COUNT(*) AS n FROM recommendations r
+               WHERE r.match_id NOT IN (SELECT match_id FROM sent_messages)""")[0]["n"]
+        lines.append(f"Recos : {pending} a venir, {unsent} jamais envoyees")
+
+        h = self.db.health()
+        if h:
+            bits = [f"{k}:{'OK' if v.get('last_ok') and not v.get('err') else v.get('err', 0)}"
+                    for k, v in h.items()]
+            lines.append("Sources : " + ", ".join(bits))
+        return self._cap("\n".join(lines))
+
+    def cmd_today(self, arg: str = "") -> str:
+        d = self._now_local().date()
+        start = datetime(d.year, d.month, d.day, tzinfo=self.tz).astimezone(timezone.utc)
+        end = start + timedelta(days=1)
+        rows = self.db.matches_in_window(start.isoformat(), end.isoformat())
+        if not rows:
+            return "Aucun match trouve pour aujourd'hui."
+        lines = [f"📅 Matchs du jour ({d.isoformat()}) — {len(rows)} trouves"]
+        for r in rows[:40]:
+            nq = self.db.query("SELECT COUNT(*) AS n FROM quotes WHERE match_id=?",
+                               (r["match_id"],))[0]["n"]
+            lines.append(f"{self._fmt_ko(r['kickoff_utc'])} | {r['home']} - {r['away']} "
+                         f"[{r.get('league_label') or r.get('league')}] "
+                         f"{'cotes ' + str(nq) if nq else 'sans cotes'}")
+        if len(rows) > 40:
+            lines.append(f"… +{len(rows) - 40} autres")
+        return self._cap("\n".join(lines))
+
+    def cmd_recs(self, arg: str = "") -> str:
+        rows = self.db.query(
+            """SELECT r.*, m.home, m.away, m.kickoff_utc AS ko FROM recommendations r
+               JOIN matches m ON m.match_id = r.match_id
+               ORDER BY r.created_at DESC LIMIT 15""")
+        if not rows:
+            return "Aucune recommandation enregistree pour l'instant."
+        lines = ["🎯 Dernieres recommandations"]
+        for r in rows:
+            sent_rows = self.db.query(
+                "SELECT market_key FROM sent_messages WHERE match_id=? AND "
+                "(market_key=? OR market_key=?)",
+                (r["match_id"], r["market_key"], f"{r['market_key']}|UPD"))
+            etat = "envoyee" if sent_rows else "EN ATTENTE"
+            ko = self._fmt_ko(r["ko"])
+            lines.append(
+                f"{ko} | {r['home']} - {r['away']}\n"
+                f"   {r['selection']}" + (f" (ligne {r['line']})" if r["line"] is not None else "") +
+                f" @ {r['odds']:.2f} | EV {self._pct(r['ev'])} | {etat}")
+        return self._cap("\n".join(lines))
+
+    @staticmethod
+    def _pct(x) -> str:
+        return f"{x * 100:+.1f}%" if x is not None else "n/d"
+
+    def cmd_match(self, arg: str = "") -> str:
+        if not arg:
+            return "Usage : /match <equipe ou id> (ex. /match Anderlecht, /match espn:703845)"
+        rows = []
+        if "#" in arg or ":" in arg:
+            r = self.db.get_match(arg)
+            if r:
+                rows = [r]
+        if not rows:
+            like = f"%{arg.lower()}%"
+            rows = self.db.query(
+                """SELECT * FROM matches
+                   WHERE (LOWER(home) LIKE ? OR LOWER(away) LIKE ?
+                          OR LOWER(home_norm) LIKE ? OR LOWER(away_norm) LIKE ?)
+                   AND kickoff_utc >= datetime('now', '-6 hours')
+                   ORDER BY kickoff_utc LIMIT 5""", (like, like, like, like))
+        if not rows:
+            return f"Aucun match trouve pour « {arg} »."
+        if len(rows) > 1:
+            lines = ["Plusieurs matchs — precisez l'identifiant :"]
+            for r in rows:
+                lines.append(f"{r['match_id']} | {self._fmt_ko(r['kickoff_utc'])} "
+                             f"{r['home']} - {r['away']}")
+            return "\n".join(lines)
+        m = dict(rows[0])
+        mid = m["match_id"]
+        lines = [f"⚽ {m['home']} - {m['away']}",
+                 f"🏆 {m.get('league_label') or m.get('league')} — 🕐 "
+                 f"{self._fmt_ko(m['kickoff_utc'])} — statut {m.get('status')}"]
+        a = self.db.kv_get(f"analysis:{mid}") or {}
+        if a:
+            lines += ["", f"Lambdas : {a.get('lambda_home')} / {a.get('lambda_away')} "
+                          f"(sup Elo : {a.get('elo_sup')})",
+                      f"Completude : {a.get('completeness')} | manquant : "
+                      f"{', '.join(a.get('missing') or []) or 'aucun'}"]
+            if a.get("no_bet_reason"):
+                lines.append(f"NO-BET : {a['no_bet_reason']}")
+            for e in (a.get("markets") or [])[:6]:
+                lines.append(f"  {e['selection']}: p={e['prob']:.3f} "
+                             f"EV={self._pct(e['ev'])} {'jouable' if e['playable'] else 'non cote'}")
+        else:
+            lines.append("(pas encore analyse)")
+        bq = self.db.best_quotes(mid)
+        if bq:
+            lines += ["", "Cotes (meilleures) :"]
+            for (mk, ln, out), q in sorted(bq.items())[:10]:
+                lines.append(f"  {mk}{' ' + str(ln) if ln is not None else ''} {out} "
+                             f"@ {q['odds']:.2f} ({q.get('bookmaker') or '?'})")
+        rec = self.db.query("SELECT * FROM recommendations WHERE match_id=?", (mid,))
+        if rec:
+            r = dict(rec[0])
+            payload = json.loads(r.get("payload") or "{}")
+            lines += ["", f"Reco : {r['selection']} @ {r['odds']:.2f} | "
+                          f"EV {self._pct(r['ev'])} | mise {r['stake_units']:.2f}u"]
+            for rk in (payload.get("risks") or [])[:4]:
+                lines.append(f"  ⚠️ {rk}")
+        return self._cap("\n".join(lines))
+
+    def cmd_stats(self, arg: str = "") -> str:
+        def count(table):
+            try:
+                return self.db.query(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"]
+            except Exception:
+                return "?"
+        lines = ["📊 Volumetrie :",
+                 f"matches {count('matches')} | team_stats {count('team_stats')} | "
+                 f"quotes {count('quotes')} | referee_stats {count('referee_stats')}",
+                 f"outcomes {count('outcomes')} | recommendations {count('recommendations')} | "
+                 f"sent {count('sent_messages')} | evidence {count('evidence')}"]
+        elos = self.db.kv_get("internal_elos") or {}
+        pairs = sorted((elos.get("elos") or {}).items(), key=lambda kv: kv[1], reverse=True)[:8]
+        if pairs:
+            lines += ["", "Top Elo interne :",
+                      ", ".join(f"{t} {v:.0f}" for t, v in pairs)]
+        return self._cap("\n".join(lines))
+
+    def cmd_health(self, arg: str = "") -> str:
+        h = self.db.health()
+        if not h:
+            return "Aucune source enregistree (premier cycle pas encore passe ?)."
+        lines = ["🩺 Sante des sources :"]
+        for src, v in sorted(h.items()):
+            err = (v.get("last_error") or "")[:80]
+            lines.append(f"{src}: ok={v.get('ok', 0)} err={v.get('err', 0)}"
+                         + (f" — dernier: {err}" if err else ""))
+        return self._cap("\n".join(lines))
+
+    def cmd_config(self, arg: str = "") -> str:
+        c = self.cfg
+        lines = ["⚙️ Configuration active :",
+                 f"tz {c.get('timezone')} | db {c.get('database_path')}",
+                 f"telegram: chat_id {c.get('telegram.chat_id')} | "
+                 f"token {'present (masque)' if c.get('telegram.bot_token') else 'ABSENT'}",
+                 f"seuils: edge>={c.get('analysis.min_edge')} ev>={c.get('analysis.min_ev')} "
+                 f"completude>={c.get('analysis.min_completeness')} "
+                 f"max_edge {c.get('analysis.max_edge_plausible', 0.2)}",
+                 f"kelly {c.get('analysis.kelly_fraction')} | xg_weight "
+                 f"{c.get('analysis.xg_weight')} | elo_weight {c.get('analysis.elo_weight')}",
+                 f"fenetres: analyse {c.get('schedule.analyze_window_hours')}h "
+                 f"envoi {c.get('schedule.send_window_hours')}h "
+                 f"cycle {c.get('schedule.cycle_seconds')}s",
+                 f"poids preuves: " + ", ".join(f"{k} {w}" for k, w in WEIGHTS.items())]
+        return self._cap("\n".join(lines))
+
+    def cmd_once(self, arg: str = "") -> str:
+        self.db.kv_set("force_cycle", datetime.now(timezone.utc).isoformat())
+        return ("♻️ Cycle complet force : decouverte + collecte + analyse + push "
+                "immediats au prochain tick (<= 1 min). /status pour suivre.")

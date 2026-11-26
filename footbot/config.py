@@ -1,0 +1,140 @@
+# -*- coding: utf-8 -*-
+"""Configuration : fusion defaults + config.json + variables d'environnement."""
+import copy
+import json
+import os
+
+DEFAULTS = {
+    "timezone": "Europe/Paris",
+    "database_path": "data/footbot.sqlite3",
+    "log_path": "logs/footbot.log",
+    "log_level": "INFO",
+    "telegram": {
+        "bot_token": "",  # secret : uniquement via config.json (non versionne) ou env TELEGRAM_BOT_TOKEN
+        "chat_id": None,          # None -> auto-decouverte via getUpdates (/start du user)
+        "parse_mode": "HTML",
+        "min_interval_s": 3.0,    # < 20 msgs/min (limite Telegram 30/min)
+    },
+    "http": {
+        "timeout_s": 25,
+        "retries": 4,
+        "backoff_base_s": 1.8,
+        "per_host_min_interval_s": 2.2,
+        "respect_robots": True,
+        "ttl": {                   # duree de cache par type de requete (secondes)
+            "fdata_fixtures": 6 * 3600,
+            "fdata_season": 24 * 3600,
+            "espn_scoreboard": 20 * 60,
+            "espn_sched": 12 * 3600,
+            "espn_injuries": 6 * 3600,
+            "sofa_events": 20 * 60,
+            "sofa_lineups": 15 * 60,
+            "sofa_missing": 60 * 60,
+            "sofa_stats": 30 * 24 * 3600,
+            "sofa_event": 30 * 60,
+            "tm_absences": 12 * 3600,
+            "generic": 30 * 60,
+        },
+    },
+    "sources": {
+        "fdata": {
+            "enabled": True,
+            "divisions": ["E0", "E1", "D1", "I1", "SP1", "F1", "B1", "N1", "P1", "T1", "G1"],
+            "history_seasons": ["2627", "2526"],
+        },
+        "espn": {
+            "enabled": True,
+            "slugs": ["eng.1", "eng.2", "esp.1", "ita.1", "ger.1", "fra.1",
+                      "ned.1", "por.1", "tur.1", "sco.1", "bel.1", "bra.1", "arg.1",
+                      "usa.1", "mex.1", "uefa.champions", "uefa.europa", "uefa.europa.conf"],
+        },
+        "sofascore": {"enabled": True, "priority": 20},
+        "transfermarkt": {"enabled": False},
+    },
+    "analysis": {
+        "min_edge": 0.04,            # avantage min model_prob - implied
+        "min_ev": 0.03,              # EV min (p*odds - 1)
+        "min_completeness": 0.55,    # gate NO-BET si donnees trop lacunaires
+        "min_history_matches": 6,    # par equipe
+        "xg_weight": 0.65,           # blend xG / buts reels
+        "rho_dixon_coles": -0.05,
+        "home_adv_factor": 1.15,     # si pas de splits domicile/exterieur fiables
+        "kelly_fraction": 0.25,
+        "max_stake_units": 2.0,
+        "max_matches_analyzed_per_cycle": 80,
+        "max_collect_requests_per_cycle": 400,
+        "max_history_requests_per_cycle": 30,   # schedules ESPN par equipe/cycle
+        "referee_weight": 0.55,      # poids arbitre dans la moyenne cartons
+        "elo_weight": 0.40,          # blend profils-ligue / Elo interne
+        "elo_k": 24.0,
+        "elo_hfa": 65.0,
+        "elo_min_games": 3,          # nb de matchs mini pour utiliser l'Elo
+    },
+    "schedule": {
+        "discover_cron": "08:05",    # heure locale : decouverte des matchs du jour
+        "cycle_seconds": 60,
+        "analyze_window_hours": 30,  # on analyse les matchs a < 30h
+        "send_window_hours": 12,     # envoi si KO dans < 12h
+        "lineups_window_hours": 6,   # rafraichissement compos/absences dans les 6h
+        "results_cron": "23:45",
+    },
+    "limits": {
+        "respect_robots": True,
+        "user_agent_contact": "",    # optionnel : "bot-contact@mondomaine.tld"
+    },
+}
+
+
+def _deep_merge(base: dict, extra: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (extra or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _get(d: dict, path: str, default=None):
+    cur = d
+    for part in path.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return default
+        cur = cur[part]
+    return cur
+
+
+class Config:
+    """Acces type cfg.get("analysis.min_ev", 0.03) avec fusion defaults/fichier/env."""
+
+    def __init__(self, path: str = None):
+        data = {}
+        path = path or os.environ.get("FOOTBOT_CONFIG")
+        if path and os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        elif os.path.exists("config.json"):
+            with open("config.json", "r", encoding="utf-8") as f:
+                data = json.load(f)
+        self._d = _deep_merge(DEFAULTS, data)
+        # Overrides environnement
+        # precedence : env > config.json > DEFAULTS (utile en CI GitHub Actions)
+        if os.environ.get("TELEGRAM_BOT_TOKEN"):
+            self._d["telegram"]["bot_token"] = os.environ["TELEGRAM_BOT_TOKEN"]
+        chat_env = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("FOOTBOT_CHAT_ID")
+        if chat_env:
+            try:
+                self._d["telegram"]["chat_id"] = int(chat_env)
+            except ValueError:
+                self._d["telegram"]["chat_id"] = chat_env
+        if os.environ.get("FOOTBOT_DB"):
+            self._d["database_path"] = os.environ["FOOTBOT_DB"]
+        if os.environ.get("FOOTBOT_LOG"):
+            self._d["log_path"] = os.environ["FOOTBOT_LOG"]
+
+    def get(self, path: str, default=None):
+        return _get(self._d, path, default)
+
+    @property
+    def raw(self) -> dict:
+        return self._d

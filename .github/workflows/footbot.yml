@@ -1,0 +1,47 @@
+name: footbot
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # toutes les 30 minutes (UTC)
+  workflow_dispatch: {}       # lancement manuel possible
+
+concurrency:
+  group: footbot
+  cancel-in-progress: false
+
+jobs:
+  cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Restore data cache (anti-doublon + historique)
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: footbot-data-${{ github.run_id }}
+          restore-keys: |
+            footbot-data-
+
+      - name: Run one full cycle (real Telegram push)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python main.py ci-once
+
+      - name: Save data cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: footbot-data-${{ github.run_id }}
