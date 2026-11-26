@@ -30,6 +30,7 @@ seules les recommandations validées sont poussées.
 | `/health` | santé des sources (ok/erreurs) |
 | `/config` | paramètres actifs (token masqué) |
 | `/once` | force un cycle complet immédiat |
+| `/menu`, `/aide`, `/start` | aide (menu des commandes) |
 | `/help` | aide |
 
 ## Démarrage local
@@ -57,6 +58,25 @@ Le workflow `.github/workflows/footbot.yml` exécute un cycle complet toutes les
 3. La base SQLite est mise en cache entre les exécutions (anti-doublon opérationnel).
 4. Activez Actions dans l'onglet du repo. Le premier run peut être lancé manuellement
    (Workflow dispatch).
+
+À chaque passage, le cycle `ci-once` **répond aussi aux commandes Telegram en attente** :
+le bot reste joignable h24 même PC éteint (réponse en ≤ 30 min, latence du cron).
+
+⚠️ Repo privé : les minutes Actions gratuites sont plafonnées (~2000 min/mois, soit
+~9 jours de cycles 24/7 à ~4-5 min/run). Ensuite Actions se met en pause jusqu'au mois
+suivant (ou un plan payant). Le watchdog local ci-dessous prend alors le relais.
+
+## 24/7 sur ce PC (watchdog, réponse instantanée aux commandes)
+
+- `run_h24.bat` : **watchdog** — relance le bot 30 s après un crash/arrêt ; tout est
+  loggué dans `logs\bot_h24.log` et `logs\watchdog.log`.
+- `start_h24.vbs` : lance le watchdog **sans fenêtre visible** ; une copie dans le
+  dossier Démarrage de Windows → redémarrage automatique à l'ouverture de session.
+- Répartition anti-doublon : les **recommandations sont poussées par GitHub Actions** ;
+  la copie locale sert de télécommande instantanée. En local,
+  `schedule.send_window_hours` est à 0 (les deux bases SQLite sont indépendantes, un
+  envoi par les deux produirait des doublons). Pour repasser en envoi local, remettez
+  une fenêtre > 0 dans `config.json`.
 
 ## Tests
 

@@ -6,7 +6,7 @@ forcer un cycle immediat. Aucune action ne requiert l'utilisateur.
 Securite : seules les mises a jour provenant du chat_id configure sont traitees ;
 toute autre origine est ignoree (journalisee).
 
-Commandes : /start /help /status /today /recs /match <texte|id> /stats
+Commandes : /start /help /menu /status /today /recs /match <texte|id> /stats
             /health /config /once
 """
 import json
@@ -25,7 +25,7 @@ HELP = """FootBot — commandes (bot 100% autonome, Telegram = telecommande)
 /health — sante des sources (ok/erreurs)
 /config — parametres actifs (token masque)
 /once — force un cycle complet immediat
-/aide identique a /help"""
+/aide, /menu identiques a /help"""
 
 
 class Commands:
@@ -79,6 +79,7 @@ class Commands:
         arg = (parts[1] if len(parts) > 1 else "").strip()
         handler = {
             "/start": self.cmd_help, "/help": self.cmd_help, "/aide": self.cmd_help,
+            "/menu": self.cmd_help,
             "/status": self.cmd_status, "/today": self.cmd_today,
             "/recs": self.cmd_recs, "/match": self.cmd_match,
             "/stats": self.cmd_stats, "/health": self.cmd_health,

@@ -59,9 +59,19 @@ def cmd_once(cfg, log, args):
 
 def cmd_ci_once(cfg, log, args):
     """Cycle unique pour GitHub Actions : config via variables d'environnement
-    (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, FOOTBOT_DB), envoi Telegram reel."""
+    (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, FOOTBOT_DB), envoi Telegram reel.
+    Repond aussi aux commandes Telegram en attente : le bot reste joignable h24
+    meme quand le PC local est eteint (reponse au prochain passage, <= 30 min)."""
+    from footbot.commands import Commands
     _, _, pipeline, bot = build_app(cfg, log, dry_run=False)
+    try:
+        n_cmd = Commands(cfg, pipeline.db, bot, log).poll()
+        if n_cmd:
+            log.info("Commandes Telegram traitees (CI) : %d", n_cmd)
+    except Exception:
+        log.exception("Poll commandes Telegram echoue (le cycle continue)")
     summary = pipeline.run_cycle()
+    pipeline.db.kv_set("force_cycle", None)  # un cycle CI est deja complet
     summary["pushed"] = bot.push_pending()
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
 
