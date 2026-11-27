@@ -89,6 +89,7 @@ class MarketEval:
     edge: Optional[float] = None       # p - 1/odds
     playable: bool = False             # une cote reellement disponible existe
     notes: str = ""
+    outcome: str = ""                  # cle canonique (HOME/DRAW/AWAY/OVER/...) pour la calibration
 
 
 @dataclass
@@ -122,6 +123,7 @@ class Recommendation:
     confidence: float
     stake_units: float
     bookmaker: str
+    outcome: str = ""                  # cle canonique du pari (calibration des buckets)
     alternates: List[Dict[str, Any]] = field(default_factory=list)
     evidence: List[Evidence] = field(default_factory=list)
     risks: List[str] = field(default_factory=list)

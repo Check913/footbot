@@ -33,6 +33,12 @@ DEFAULTS = {
             "sofa_stats": 30 * 24 * 3600,
             "sofa_event": 30 * 60,
             "tm_absences": 12 * 3600,
+            "clubelo": 6 * 3600,
+            "understat_league": 12 * 3600,
+            "ol_events": 12 * 3600,
+            "ol_event": 30 * 60,
+            "tsdb_day": 30 * 60,
+            "fbref_sched": 12 * 3600,
             "generic": 30 * 60,
         },
     },
@@ -50,6 +56,46 @@ DEFAULTS = {
         },
         "sofascore": {"enabled": True, "priority": 20},
         "transfermarkt": {"enabled": False},
+        # --- nouvelles plateformes (croisement multi-sources) ---
+        "clubelo": {
+            "enabled": True,
+            "timeout_s": 12,      # api.clubelo.com : lent mais petit CSV
+            "retries": 2,
+            "min_interval_s": 4.0,
+        },
+        "understat": {
+            "enabled": True,
+            "leagues": ["epl", "la_liga", "bundesliga", "serie_a", "ligue_1"],
+            "timeout_s": 25,
+            "retries": 3,
+        },
+        "openligadb": {
+            "enabled": True,
+            "leagues": ["bl1", "bl2", "bl3"],
+            "timeout_s": 15,
+        },
+        "thesportsdb": {
+            "enabled": True,
+            "timeout_s": 15,
+            # whitelist des championnats : evite d'ingerer des centaines de
+            # matchs hors-ligues inutilisables. "": toutes les ligues.
+            "leagues": [
+                "English Premier League", "Spanish La Liga", "Italian Serie A",
+                "German Bundesliga", "French Ligue 1", "UEFA Champions League",
+                "UEFA Europa League", "UEFA Europa Conference League",
+                "Dutch Eredivisie", "Portuguese Primeira Liga",
+                "Turkish Super Lig", "Scottish Premiership",
+                "Belgian First Division A", "Brazilian Serie A",
+                "Argentinian Primera Division", "American Major League Soccer",
+                "Mexican Primera League",
+            ],
+        },
+        "fbref": {
+            "enabled": True,
+            "comps": ["9", "12", "20", "11", "13"],   # EPL, LaLiga, BUN, SerieA, L1
+            "timeout_s": 25,
+            "retries": 3,
+        },
     },
     "analysis": {
         "min_edge": 0.04,            # avantage min model_prob - implied
@@ -69,6 +115,19 @@ DEFAULTS = {
         "elo_k": 24.0,
         "elo_hfa": 65.0,
         "elo_min_games": 3,          # nb de matchs mini pour utiliser l'Elo
+        "external_elo_weight": 0.35, # poids de l'Elo ClubElo dans la suprematie
+        "max_xg_requests_per_cycle": 12,  # backfill Understat/FBref par cycle
+        "drift_bonus_max": 0.04,     # ajustement de confiance borne par le drift
+        "drift_min_points": 6,       # nb de points de cote pour croire au drift
+        "drift_suspect_change": 0.15,  # cotes s'allongeant de 15%+ -> marche suspect
+    },
+    "calibration": {
+        "alpha": 12.0,               # a priori Beta (pseudo-observations)
+        "min_n": 4,                  # nb d'observations min avant reajustement
+    },
+    "absences": {
+        "w_missing": 0.030,          # cout par indisponible serieux (-3% attaque)
+        "w_relief": 0.015,           # soulagement pour l'adversaire (+1.5%)
     },
     "schedule": {
         "discover_cron": "08:05",    # heure locale : decouverte des matchs du jour

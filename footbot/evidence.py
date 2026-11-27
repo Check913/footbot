@@ -7,12 +7,13 @@ from typing import Dict, List, Optional
 from .models import Evidence
 
 WEIGHTS = {
-    "history": 0.28,   # historique de résultats (buts/xG) des deux équipes
+    "history": 0.26,   # historique de résultats (buts/xG) des deux équipes
     "odds": 0.20,      # cotes disponibles
     "elo": 0.05,       # Elo interne (calculé depuis team_stats + résultats ESPN)
+    "external_elo": 0.04,  # Elo externe corroboré (ClubElo) — les deux équipes présentes
     "xg": 0.09,
     "corners": 0.09,
-    "referee": 0.09,
+    "referee": 0.07,
     "cards": 0.05,
     "shots": 0.05,
     "injuries": 0.05,

@@ -55,6 +55,24 @@ CREATE TABLE IF NOT EXISTS source_health (
   last_error TEXT
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS external_elos (
+  source TEXT, team_norm TEXT, club TEXT, country TEXT, level TEXT,
+  elo REAL, rank INTEGER, updated_at TEXT,
+  PRIMARY KEY (source, team_norm)
+);
+CREATE TABLE IF NOT EXISTS odds_history (
+  match_id TEXT, market_key TEXT, line REAL, outcome TEXT,
+  decimal_odds REAL, bookmaker TEXT, source TEXT, fetched_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_odds_hist
+  ON odds_history(match_id, market_key, line, outcome, bookmaker);
+CREATE TABLE IF NOT EXISTS calib (
+  bucket INTEGER PRIMARY KEY, n INTEGER, hits REAL, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS result_overrides (
+  match_id TEXT PRIMARY KEY, home_goals REAL, away_goals REAL,
+  note TEXT, created_utc TEXT
+);
 """
 
 
@@ -177,6 +195,41 @@ class DB:
                 (team_norm, s.date, s.league, s.opponent_norm, int(bool(s.is_home)),
                  json.dumps(s.__dict__, ensure_ascii=False), _now_iso()))
 
+    def merge_team_stats(self, team_norm: str, rows) -> int:
+        """Fusion NON destructive (xG Understat/FBref vs ESPN) : complete les
+        champs manquants des lignes existantes (meme cle match) sans jamais
+        ecraser une valeur deja connue (corners/tirs ESPN restent, le xG s'ajoute)."""
+        n = 0
+        for s in rows:
+            try:
+                found = self.query(
+                    "SELECT payload FROM team_stats WHERE team_norm=? AND date=? "
+                    "AND opponent_norm=? AND is_home=?",
+                    (team_norm, s.date, s.opponent_norm, int(bool(s.is_home))))
+                if not found:
+                    self.save_team_stats(team_norm, [s])
+                    n += 1
+                    continue
+                d = json.loads(found[0]["payload"] or "{}")
+                changed = False
+                for k, v in s.__dict__.items():
+                    if k in ("date", "league", "opponent_norm", "is_home"):
+                        continue
+                    cur = d.get(k)
+                    if v is not None and (cur is None or cur == ""):
+                        d[k] = v
+                        changed = True
+                if changed:
+                    self.exec(
+                        "UPDATE team_stats SET payload=?, fetched_at=? WHERE "
+                        "team_norm=? AND date=? AND opponent_norm=? AND is_home=?",
+                        (json.dumps(d, ensure_ascii=False), _now_iso(),
+                         team_norm, s.date, s.opponent_norm, int(bool(s.is_home))))
+                    n += 1
+            except Exception:
+                continue
+        return n
+
     def team_history(self, team_norm: str, limit: int = 20):
         rows = self.query(
             "SELECT payload FROM team_stats WHERE team_norm=? ORDER BY date DESC LIMIT ?",
@@ -212,7 +265,8 @@ class DB:
             (rec.match_id, rec.market_key, rec.line, rec.selection, rec.odds,
              rec.model_prob, rec.edge, rec.ev, rec.confidence, rec.stake_units,
              json.dumps({"alternates": rec.alternates, "risks": rec.risks,
-                        "bookmaker": rec.bookmaker}, ensure_ascii=False),
+                        "bookmaker": rec.bookmaker,
+                        "outcome": getattr(rec, "outcome", "")}, ensure_ascii=False),
             rec.created_at.isoformat()))
 
     def sent(self, match_id: str, market_key: str) -> bool:
@@ -227,6 +281,20 @@ class DB:
         self.exec("INSERT OR REPLACE INTO outcomes VALUES (?,?,?,?)",
                   (match_id, hg, ag, _now_iso()))
 
+    # ---------- corrections manuelles (bouton Telegram / /corriger) ----------
+    def set_result_override(self, match_id: str, hg: float, ag: float,
+                            note: str = "manual") -> None:
+        """Resultat impose par l'utilisateur : fait foi sur les sources auto."""
+        self.exec(
+            """INSERT OR REPLACE INTO result_overrides
+               (match_id, home_goals, away_goals, note, created_utc)
+               VALUES (?,?,?,?,?)""",
+            (match_id, float(hg), float(ag), note, _now_iso()))
+
+    def get_result_override(self, match_id: str):
+        rows = self.query("SELECT * FROM result_overrides WHERE match_id=?", (match_id,))
+        return dict(rows[0]) if rows else None
+
     def pending_outcomes(self, before_iso: str):
         return [dict(r) for r in self.query(
             """SELECT m.* FROM matches m
@@ -239,6 +307,89 @@ class DB:
             """SELECT * FROM recommendations
                WHERE match_id IN (SELECT match_id FROM outcomes)
                AND match_id NOT IN (SELECT match_id FROM sent_messages WHERE market_key LIKE '%RES%')""")]
+
+    # ---------- ratings externes (ClubElo) ----------
+    def upsert_external_elos(self, source: str, rows) -> int:
+        n = 0
+        now = _now_iso()
+        with self._lock:
+            for r in rows:
+                try:
+                    self._conn.execute(
+                        """INSERT OR REPLACE INTO external_elos
+                           (source, team_norm, club, country, level, elo, rank, updated_at)
+                           VALUES (?,?,?,?,?,?,?,?)""",
+                        (source, r.get("norm") or "", r.get("club") or "",
+                         r.get("country") or "", r.get("level") or "",
+                         float(r.get("elo") or 0.0), r.get("rank"), now))
+                    n += 1
+                except Exception:
+                    continue
+            self._conn.commit()
+        return n
+
+    def external_elos(self, source: Optional[str] = None) -> Dict[str, Dict]:
+        q = "SELECT * FROM external_elos"
+        params: Tuple = ()
+        if source:
+            q += " WHERE source=?"
+            params = (source,)
+        return {r["team_norm"]: dict(r) for r in self.query(q, params)}
+
+    # ---------- historique des cotes (drift / mouvement de marche) ----------
+    def append_odds_history(self, quotes) -> int:
+        """Snapshot append-only borne : insere seulement si la cote a change pour
+        (match, marche, ligne, issue, bookmaker) ou si le dernier point > 24 h."""
+        n = 0
+        now = _now_iso()
+        with self._lock:
+            for q in quotes:
+                try:
+                    key = (q.match_id, q.market_key, q.line, q.outcome, q.bookmaker)
+                    row = self._conn.execute(
+                        """SELECT decimal_odds, fetched_at FROM odds_history
+                           WHERE match_id=? AND market_key=? AND line IS ? AND outcome=?
+                             AND bookmaker=? ORDER BY fetched_at DESC LIMIT 1""",
+                        key).fetchone()
+                    if row:
+                        changed = abs(float(row["decimal_odds"]) - float(q.decimal_odds)) > 1e-9
+                        try:
+                            old = datetime.fromisoformat(row["fetched_at"])
+                            recent = (datetime.now(timezone.utc) - old).total_seconds() < 24 * 3600
+                        except Exception:
+                            recent = False
+                        if not changed and recent:
+                            continue
+                    self._conn.execute(
+                        """INSERT INTO odds_history
+                           (match_id, market_key, line, outcome, decimal_odds, bookmaker,
+                            source, fetched_at) VALUES (?,?,?,?,?,?,?,?)""",
+                        (q.match_id, q.market_key, q.line, q.outcome,
+                         float(q.decimal_odds), q.bookmaker, q.source, now))
+                    n += 1
+                except Exception:
+                    continue
+            self._conn.commit()
+        return n
+
+    def odds_history_for(self, match_id: str, limit: int = 400):
+        return [dict(r) for r in self.query(
+            """SELECT * FROM odds_history WHERE match_id=?
+               ORDER BY fetched_at DESC LIMIT ?""", (match_id, limit))]
+
+    # ---------- calibration (Beta-Binomial par bucket) ----------
+    def calib_bin(self, bucket: int):
+        rows = self.query("SELECT n, hits FROM calib WHERE bucket=?", (int(bucket),))
+        if not rows:
+            return None
+        return (rows[0]["n"], rows[0]["hits"])
+
+    def calib_update(self, bucket: int, p: float, hit: float) -> None:
+        self.exec(
+            """INSERT INTO calib(bucket, n, hits, updated_at) VALUES (?,1,?,?)
+               ON CONFLICT(bucket) DO UPDATE SET n = n + 1,
+                 hits = hits + excluded.hits, updated_at = excluded.updated_at""",
+            (int(bucket), float(hit), _now_iso()))
 
     # ---------- sante sources ----------
     def record_health(self, source: str, ok: bool, error: str = "") -> None:

@@ -4,20 +4,55 @@ from .fdata import FdataSource
 from .espn import EspnSource
 from .sofascore import SofaSource
 from .transfermarkt import TransfermarktSource
+from .clubelo import ClubEloSource
+from .understat import UnderstatSource
+from .openligadb import OpenLigaDBSource
+from .thesportsdb import TheSportsDBSource
+from .fbref import FbrefSource
 
 __all__ = ["SourceAdapter", "SourceRouter", "FdataSource", "EspnSource",
-           "SofaSource", "TransfermarktSource"]
+           "SofaSource", "TransfermarktSource", "ClubEloSource",
+           "UnderstatSource", "OpenLigaDBSource", "TheSportsDBSource",
+           "FbrefSource"]
+
+
+def _tuned(cfg, fetcher_factory, name):
+    """Fetcher dedie AVEC surcharges par source (sources.<name>.timeout_s /
+    retries / min_interval_s) : les hotes lents (ClubElo) ne bloquent plus le
+    pipeline a timeout global."""
+    f = fetcher_factory(name)
+    for attr, key in (("timeout", "timeout_s"), ("retries", "retries"),
+                      ("min_interval", "min_interval_s"),
+                      ("backoff", "backoff_base_s")):
+        v = cfg.get(f"sources.{name}.{key}")
+        if v is not None:
+            try:
+                setattr(f, attr, v)
+            except Exception:
+                pass
+    return f
 
 
 def build_sources(cfg, fetcher_factory, db, log):
     """Construit les adapteurs actifs. fetcher_factory(name) -> Fetcher dedie."""
     adapters = []
     if cfg.get("sources.fdata.enabled", True):
-        adapters.append(FdataSource(cfg, fetcher_factory("fdata"), db, log))
+        adapters.append(FdataSource(cfg, _tuned(cfg, fetcher_factory, "fdata"), db, log))
     if cfg.get("sources.espn.enabled", True):
-        adapters.append(EspnSource(cfg, fetcher_factory("espn"), db, log))
+        adapters.append(EspnSource(cfg, _tuned(cfg, fetcher_factory, "espn"), db, log))
     if cfg.get("sources.sofascore.enabled", True):
-        adapters.append(SofaSource(cfg, fetcher_factory("sofascore"), db, log))
+        adapters.append(SofaSource(cfg, _tuned(cfg, fetcher_factory, "sofascore"), db, log))
     if cfg.get("sources.transfermarkt.enabled", False):
-        adapters.append(TransfermarktSource(cfg, fetcher_factory("transfermarkt"), db, log))
+        adapters.append(TransfermarktSource(cfg, _tuned(cfg, fetcher_factory, "transfermarkt"), db, log))
+    # --- nouvelles plateformes (multi-sources) ---
+    if cfg.get("sources.clubelo.enabled", True):
+        adapters.append(ClubEloSource(cfg, _tuned(cfg, fetcher_factory, "clubelo"), db, log))
+    if cfg.get("sources.understat.enabled", True):
+        adapters.append(UnderstatSource(cfg, _tuned(cfg, fetcher_factory, "understat"), db, log))
+    if cfg.get("sources.openligadb.enabled", True):
+        adapters.append(OpenLigaDBSource(cfg, _tuned(cfg, fetcher_factory, "openligadb"), db, log))
+    if cfg.get("sources.thesportsdb.enabled", True):
+        adapters.append(TheSportsDBSource(cfg, _tuned(cfg, fetcher_factory, "thesportsdb"), db, log))
+    if cfg.get("sources.fbref.enabled", True):
+        adapters.append(FbrefSource(cfg, _tuned(cfg, fetcher_factory, "fbref"), db, log))
     return adapters

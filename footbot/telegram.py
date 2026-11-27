@@ -66,9 +66,9 @@ class TelegramBot:
         return self.api("getMe")
 
     def get_updates(self, offset: int = 0, timeout: int = 0, limit: int = 20) -> Optional[dict]:
-        """Polling des commandes utilisateur (utilisé par footbot.commands)."""
+        """Polling des commandes utilisateur + clics de boutons (footbot.commands)."""
         return self.api("getUpdates", offset=offset, timeout=timeout, limit=limit,
-                        allowed_updates=["message"])
+                        allowed_updates=["message", "callback_query"])
 
     # ---------------- chat_id ----------------
     def chat_id(self) -> Optional[Union[int, str]]:
@@ -112,9 +112,21 @@ class TelegramBot:
                 self.log.warning("Impossible de persister chat_id dans %s : %r", path, e)
 
     # ---------------- envoi ----------------
-    def send(self, text: str, parse_mode="default") -> Optional[int]:
+    def answer_callback(self, callback_id: str, text: Optional[str] = None,
+                        show_alert: bool = False) -> Optional[dict]:
+        """Acquitte un clic sur un bouton inline (toast Telegram)."""
+        params: dict = {"callback_query_id": callback_id}
+        if text:
+            params["text"] = text[:200]
+        if show_alert:
+            params["show_alert"] = True
+        return self.api("answerCallbackQuery", **params)
+
+    def send(self, text: str, parse_mode="default",
+             buttons: Optional[List[List[tuple]]] = None) -> Optional[int]:
         """Envoi d'un message. parse_mode="default" -> config ; None -> texte brut
-        (commandes : evite les erreurs d'echappement HTML sur les noms d'equipes)."""
+        (commandes : evite les erreurs d'echappement HTML sur les noms d'equipes).
+        buttons : rangees de couples (label, callback_data) -> clavier inline."""
         if len(text) > 4096:
             text = text[:4090] + "\n…"
         if self.dry_run:
@@ -132,6 +144,10 @@ class TelegramBot:
         pm = self.parse_mode if parse_mode == "default" else parse_mode
         if pm:
             params["parse_mode"] = pm
+        if buttons:
+            params["reply_markup"] = {
+                "inline_keyboard": [[{"text": lbl, "callback_data": data}
+                                     for lbl, data in row] for row in buttons]}
         data = self.api("sendMessage", **params)
         self._last_send = time.time()
         if not data:
@@ -248,7 +264,10 @@ class TelegramBot:
             if is_update and not self._update_justified(r):
                 continue
             text = self.build_message(rec, is_update=is_update)
-            mid = self.send(text)
+            # bouton de correction : permet d'imposer le vrai score si les
+            # sources se trompent (resultat manuel > resultats automatiques).
+            buttons = [[("✏️ Corriger le résultat", f"corr:{r['match_id']}")]]
+            mid = self.send(text, buttons=buttons)
             if mid is None:
                 continue  # echec d'envoi : on reessaiera au prochain cycle
             self.db.mark_sent(r["match_id"], upd_key, mid)

@@ -10,6 +10,8 @@ Commandes :
   setup-chat               resout le chat_id Telegram (apres un /start envoye au bot)
   telegram-test            envoie un message de test Telegram
   verify                   verifie la disponibilite des sources + Telegram
+  backfill                 backfill profond : ratings ClubElo + xG Understat/FBref
+                           (fusion NON destructive dans l'historique)
 
 Options globales : --config <chemin>, --dry-run (aucun envoi reel, journalisation seule).
 """
@@ -132,6 +134,40 @@ def cmd_verify(cfg, log, args):
     print(json.dumps(report, ensure_ascii=False, indent=1))
 
 
+def cmd_backfill(cfg, log, args):
+    """Backfill des donnees profondes sans attendre le cycle quotidien :
+    ratings ClubElo (base Elo externe) + historiques xG Understat/FBref,
+    fusionnes NON destructivement dans team_stats (les corners/tirs ESPN
+    restent, le xG s'ajoute)."""
+    _, router, pipeline, _ = build_app(cfg, log, dry_run=args.dry_run)
+    from datetime import datetime, timezone
+    summary = {}
+
+    def by_name(n):
+        return next((a for a in router.adapters if a.name == n), None)
+
+    ce = by_name("clubelo")
+    if ce is not None:
+        try:
+            summary["clubelo_clubs"] = ce.refresh_ratings() or 0
+        except Exception as e:
+            summary["clubelo_clubs"] = f"erreur {e!r}"[:150]
+    for name in ("understat", "fbref"):
+        ad = by_name(name)
+        if ad is None:
+            continue
+        try:
+            hist = ad.collect_history(datetime.now(timezone.utc).date()) or {}
+            n = 0
+            for tnorm, rows in hist.items():
+                if rows:
+                    n += pipeline.db.merge_team_stats(tnorm, rows)
+            summary[f"xg_rows_{name}"] = n
+        except Exception as e:
+            summary[f"xg_rows_{name}"] = f"erreur {e!r}"[:150]
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -150,6 +186,7 @@ def main():
     sub.add_parser("setup-chat", help="resolution chat_id Telegram")
     sub.add_parser("telegram-test", help="message de test")
     sub.add_parser("verify", help="verif sources + telegram")
+    sub.add_parser("backfill", help="backfill ClubElo + xG (Understat/FBref)")
     args = ap.parse_args()
 
     cfg = Config(args.config)
@@ -157,7 +194,7 @@ def main():
     table = {"run": cmd_run, "once": cmd_once, "ci-once": cmd_ci_once,
              "discover": cmd_discover,
              "setup-chat": cmd_setup_chat, "telegram-test": cmd_telegram_test,
-             "verify": cmd_verify}
+             "verify": cmd_verify, "backfill": cmd_backfill}
     table[args.cmd](cfg, log, args)
 
 

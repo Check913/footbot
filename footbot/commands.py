@@ -7,9 +7,12 @@ Securite : seules les mises a jour provenant du chat_id configure sont traitees 
 toute autre origine est ignoree (journalisee).
 
 Commandes : /start /help /menu /status /today /recs /match <texte|id> /stats
-            /health /config /once
+            /health /config /once /corriger <texte|id> <hg>-<ag>
+Bouton inline « Corriger le résultat » sous chaque reco envoyée -> le score
+répondu en chat devient la référence officielle du match (result_overrides).
 """
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -25,7 +28,23 @@ HELP = """FootBot — commandes (bot 100% autonome, Telegram = telecommande)
 /health — sante des sources (ok/erreurs)
 /config — parametres actifs (token masque)
 /once — force un cycle complet immediat
+/corriger <equipe|id> <hg>-<ag> — impose le vrai score d'un match
+      (ou bouton « Corriger le résultat » sous une reco, puis repondez 2-1)
 /aide, /menu identiques a /help"""
+
+# Bouton de correction : etat de conversation minimal (un seul match a la fois).
+CORR_KEY = "corr_pending"
+CORR_TTL_H = 2
+_CANCEL_WORDS = {"annuler", "cancel", "stop"}
+_SCORE_RE = re.compile(r"^(\d{1,2})\s*[-:]\s*(\d{1,2})$")
+
+
+def parse_score(text: str):
+    """« 2-1 », « 2:1 », « 2 - 1 » -> (2.0, 1.0) ; sinon None."""
+    m = _SCORE_RE.match((text or "").strip())
+    if not m:
+        return None
+    return float(int(m.group(1))), float(int(m.group(2)))
 
 
 class Commands:
@@ -66,11 +85,17 @@ class Commands:
 
     # ---------------- routage ----------------
     def handle(self, upd: dict) -> bool:
+        cb = upd.get("callback_query")
+        if cb:
+            self._handle_callback(cb)
+            return True
         msg = upd.get("message") or {}
         text = (msg.get("text") or "").strip()
         chat_id = (msg.get("chat") or {}).get("id")
-        if not text or not text.startswith("/") or chat_id is None:
+        if not text or chat_id is None:
             return False
+        if not text.startswith("/"):
+            return self._pending_score(chat_id, text)
         if not self._allowed(chat_id):
             self.log.warning("Commande refusee : chat non autorise (%s)", chat_id)
             return False
@@ -84,6 +109,7 @@ class Commands:
             "/recs": self.cmd_recs, "/match": self.cmd_match,
             "/stats": self.cmd_stats, "/health": self.cmd_health,
             "/config": self.cmd_config, "/once": self.cmd_once,
+            "/corriger": self.cmd_corriger,
         }.get(cmd)
         if handler is None:
             reply = f"Commande inconnue : {cmd}\n\n{HELP}"
@@ -95,6 +121,99 @@ class Commands:
                 reply = f"Erreur interne sur {cmd} : {e!r}"
         self.bot.send(reply, parse_mode=None)
         return True
+
+    # ---------------- bouton de correction ----------------
+    def _handle_callback(self, cb: dict) -> None:
+        """Clic sur « Corriger le résultat » : arme la saisie du score en chat."""
+        data = cb.get("data") or ""
+        cb_id = cb.get("id")
+        chat_id = ((cb.get("message") or {}).get("chat") or {}).get("id")
+        match_id = data[5:].strip() if data.startswith("corr:") else ""
+        if not match_id or not self._allowed(chat_id):
+            if cb_id:
+                self.bot.answer_callback(cb_id, "Bouton indisponible.")
+            return
+        row = self.db.get_match(match_id) or {}
+        label = f"{row.get('home')} - {row.get('away')}" if row else match_id
+        self.db.kv_set(CORR_KEY, {"chat_id": chat_id, "match_id": match_id,
+                                  "at": datetime.now(timezone.utc).isoformat()})
+        self.bot.answer_callback(
+            cb_id, f"Correction de « {label} » : envoyez le score final sous la "
+                   "forme 2-1 (ou « annuler »).")
+
+    def _pending_score(self, chat_id, text: str) -> bool:
+        """Reponse en chat pendant une correction armee (score « 2-1 » / annuler)."""
+        st = self.db.kv_get(CORR_KEY) or {}
+        if not st or str(st.get("chat_id")) != str(chat_id):
+            return False
+        if not self._allowed(chat_id):
+            return False
+        try:
+            at = datetime.fromisoformat(st.get("at") or "")
+        except Exception:
+            at = None
+        if at is None or datetime.now(timezone.utc) - at > timedelta(hours=CORR_TTL_H):
+            self.db.exec("DELETE FROM kv WHERE key=?", (CORR_KEY,))
+            return False
+        low = text.lower()
+        if low in _CANCEL_WORDS:
+            self.db.exec("DELETE FROM kv WHERE key=?", (CORR_KEY,))
+            self.bot.send("Correction annulée.", parse_mode=None)
+            return True
+        parsed = parse_score(text)
+        if parsed is None:
+            self.bot.send("Score invalide. Format attendu : 2-1 (ou « annuler »).",
+                          parse_mode=None)
+            return True
+        hg, ag = parsed
+        reply = self._apply_correction(st.get("match_id"), hg, ag, note=f"tg:{chat_id}")
+        self.db.exec("DELETE FROM kv WHERE key=?", (CORR_KEY,))
+        self.bot.send(reply, parse_mode=None)
+        return True
+
+    def _apply_correction(self, match_id, hg: float, ag: float, note: str) -> str:
+        """Enregistre le résultat manuel ; le pipeline le considera autoritaire."""
+        self.db.set_result_override(match_id, hg, ag, note=note)
+        row = self.db.get_match(match_id) or {}
+        label = f"{row.get('home')} - {row.get('away')}" if row else str(match_id)
+        self.log.info("Correction manuelle %s : %g-%g (%s)", match_id, hg, ag, note)
+        return (f"✏️ Résultat corrigé : {label} {int(hg)}-{int(ag)}. "
+                "Il fera foi au prochain réglage des résultats (calibration incluse).")
+
+    def cmd_corriger(self, arg: str = "") -> str:
+        """/corriger <equipe|id> <hg>-<ag> : corrige un résultat directement."""
+        arg = (arg or "").strip()
+        m = re.search(r"(\d{1,2})\s*[-:]\s*(\d{1,2})\s*$", arg)
+        if not m:
+            return ("Usage : /corriger <equipe ou id> <hg>-<ag> "
+                    "(ex. /corriger Arsenal 2-1).")
+        team = arg[:m.start()].strip()
+        if not team:
+            return ("Usage : /corriger <equipe ou id> <hg>-<ag> "
+                    "(ex. /corriger Arsenal 2-1).")
+        hg, ag = float(int(m.group(1))), float(int(m.group(2)))
+        rows = []
+        if "#" in team or ":" in team:
+            r = self.db.get_match(team)
+            if r:
+                rows = [r]
+        if not rows:
+            like = f"%{team.lower()}%"
+            rows = self.db.query(
+                """SELECT * FROM matches
+                   WHERE (LOWER(home) LIKE ? OR LOWER(away) LIKE ?
+                          OR LOWER(home_norm) LIKE ? OR LOWER(away_norm) LIKE ?)
+                   AND kickoff_utc >= datetime('now', '-6 hours')
+                   ORDER BY kickoff_utc LIMIT 5""", (like, like, like, like))
+        if not rows:
+            return f"Aucun match trouvé pour « {team} »."
+        if len(rows) > 1:
+            lines = ["Plusieurs matchs — précisez l'identifiant :"]
+            for r in rows:
+                lines.append(f"{r['match_id']} | {self._fmt_ko(r['kickoff_utc'])} "
+                             f"{r['home']} - {r['away']}")
+            return "\n".join(lines)
+        return self._apply_correction(rows[0]["match_id"], hg, ag, note="cmd")
 
     # ---------------- utilitaires ----------------
     @staticmethod

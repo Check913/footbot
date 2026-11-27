@@ -19,6 +19,9 @@ from .engine.goals import build_score_matrix, market_probs_from_matrix
 from .engine.props import PropsModel
 from .engine.selector import select_best
 from .engine.strength import TeamProfile, build_profiles
+from .engine.absences import absence_factors, count_absences
+from .engine.calibration import Calibrator
+from .crossref import corroboration_bonus
 from .evidence import EvidenceStore, completeness_score, now_utc
 from .models import Evidence, Match, MatchStats, Quote, utcnow
 from .normalize import league_label, norm_team, similar
@@ -126,6 +129,61 @@ def _blend_elo(lh: float, la: float, sup: Optional[float], w: float) -> Tuple[fl
     return lh2, la2
 
 
+def _external_sup(ext_elos: Dict[str, Dict], home_norm: str, away_norm: str,
+                  hfa: float) -> Optional[float]:
+    """Suprematie (buts dom - buts ext) issue des ratings Elo EXTERNES (ClubElo)
+    si les deux equipes y figurent. None sinon (jamais de donnee inventee)."""
+    a, b = ext_elos.get(home_norm), ext_elos.get(away_norm)
+    if not a or not b:
+        return None
+    try:
+        eh, ea = float(a.get("elo") or 0), float(b.get("elo") or 0)
+        if eh <= 0 or ea <= 0:
+            return None
+        return supremacy(eh, ea, hfa=hfa)
+    except Exception:
+        return None
+
+
+def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float):
+    """Resolution d'un pari : 1.0 gagne / 0.5 push / 0.0 perdu.
+    Retourne None si le marche n'est pas resolvable avec les buts (corners...).
+    AH en quarts (x.25) : settlement en deux demi-mises (ligne-0.25 / ligne+0.25)."""
+    if market_key == "1X2":
+        if hg == ag:
+            return 1.0 if outcome == "DRAW" else 0.0
+        win = "HOME" if hg > ag else "AWAY"
+        return 1.0 if outcome == win else 0.0
+    if market_key == "BTTS":
+        both = hg > 0 and ag > 0
+        return 1.0 if (outcome == "YES") == both else 0.0
+    if market_key == "TOTAL" and line is not None:
+        total = hg + ag
+        if total == float(line):
+            return 0.5
+        won = (total > float(line)) if outcome == "OVER" else (total < float(line))
+        return 1.0 if won else 0.0
+    if market_key in ("TEAM_TOTAL_HOME", "TEAM_TOTAL_AWAY") and line is not None:
+        g = hg if market_key == "TEAM_TOTAL_HOME" else ag
+        if g == float(line):
+            return 0.5
+        won = (g > float(line)) if outcome == "OVER" else (g < float(line))
+        return 1.0 if won else 0.0
+    if market_key == "AH" and line is not None:
+        def comp(c: float, out: str) -> float:
+            adj = ((hg - ag) + c) if out == "HOME" else ((ag - hg) - c)
+            if adj > 0:
+                return 1.0
+            if adj == 0:
+                return 0.5
+            return 0.0
+        c = float(line)
+        if abs(round(c * 4) - c * 4) < 1e-9 and round(c * 4) % 2 == 1:
+            return (comp(c - 0.25, outcome) + comp(c + 0.25, outcome)) / 2.0
+        return comp(c, outcome)
+    return None  # corners / cartons / tirs : resolution avec d'autres donnees
+
+
 class Pipeline:
     def __init__(self, cfg, db, log, router, dry_run: bool = False):
         self.cfg = cfg
@@ -159,6 +217,17 @@ class Pipeline:
             matches, merged = self._merge(matches, got)
             n_merged = merged
 
+        # --- sources complementaires multi-plateformes (croisement massif) ---
+        extra_summary: Dict[str, int] = {}
+        for name in ("openligadb", "thesportsdb", "understat"):
+            ad = next((a for a in self.router.adapters if a.name == name), None)
+            if ad is None:
+                continue
+            got = ad._guard(ad.fetch_day_matches, d) or []
+            matches, merged = self._merge(matches, got)
+            n_merged += merged
+            extra_summary[name] = len(got)
+
         seen = set()
         for m in matches:
             if m.match_id in seen:
@@ -169,8 +238,8 @@ class Pipeline:
             m.status = m.status or "scheduled"
             self.db.upsert_match(m)
         self._last_discover_date = d
-        summary = {"fdata": n_fdata, "espn": n_espn, "merged": n_merged,
-                   "total": len(seen)}
+        summary = {"fdata": n_fdata, "espn": n_espn, **extra_summary,
+                   "merged": n_merged, "total": len(seen)}
         self.log.info("Decouverte %s : %s", d.isoformat(), summary)
         return summary
 
@@ -200,8 +269,9 @@ class Pipeline:
             hit.alt_ids.update(m2.alt_ids)
             if m2.match_id not in hit.merged_from:
                 hit.merged_from.append(m2.match_id)
-            # horaire exact ESPN prioritaire sur l'horaire fdata (eventuel defaut 20:00 UK)
-            if m2.source == "espn" and m2.kickoff_utc:
+            # horaire exact (espn/openligadb/understat) prioritaire sur le defaut
+            # eventuel de fdata (20:00 UK) et sur l'horaire annuaire TheSportsDB
+            if m2.source in ("espn", "openligadb", "understat") and m2.kickoff_utc:
                 hit.kickoff_utc = m2.kickoff_utc
             if m2.status in ("live", "finished"):
                 hit.status = m2.status
@@ -228,24 +298,66 @@ class Pipeline:
         self._hist_budget = int(self.cfg.get("analysis.max_history_requests_per_cycle", 30))
         espn_ad = next((a for a in self.router.adapters if a.name == "espn"), None)
 
+        # --- ClubElo : mise a jour quotidienne des ratings externes (budget 1) ---
+        clubelo_ad = next((a for a in self.router.adapters if a.name == "clubelo"), None)
+        if clubelo_ad is not None and self._budget_left > 0:
+            marker = f"clubelo:{now.astimezone(self.tz).date().isoformat()}"
+            if not self.db.kv_get(marker):
+                self._budget_left -= 1
+                try:
+                    n = clubelo_ad.refresh_ratings() or 0
+                except Exception as e:
+                    self.log.debug("clubelo refresh : %r", e)
+                    n = 0
+                self.db.kv_set(marker, now_utc().isoformat())
+                if n:
+                    stats["clubelo_clubs"] = n
+
+        # --- backfill xG (Understat + FBref) : fusion NON destructive 1 fois/jour ---
+        xg_budget = int(self.cfg.get("analysis.max_xg_requests_per_cycle", 12))
+        for name in ("understat", "fbref"):
+            ad = next((a for a in self.router.adapters if a.name == name), None)
+            if ad is None or xg_budget <= 0:
+                continue
+            marker = f"xgback:{name}:{now.astimezone(self.tz).date().isoformat()}"
+            if self.db.kv_get(marker):
+                continue
+            xg_budget -= 1
+            self.db.kv_set(marker, now_utc().isoformat())
+            try:
+                hist = ad.collect_history(now.astimezone(self.tz).date()) or {}
+            except Exception as e:
+                self.log.debug("backfill xG %s : %r", name, e)
+                hist = {}
+            n = 0
+            for tnorm, rows in hist.items():
+                if rows:
+                    n += self.db.merge_team_stats(tnorm, rows)
+            if n:
+                stats[f"xg_rows_{name}"] = n
+
         lineups_hours = float(self.cfg.get("schedule.lineups_window_hours", 6))
         for m in matches:
             if self._budget_left <= 0:
                 stats["skipped_budget"] += 1
                 continue
-            res, src = self.router.odds(m)
-            if res:
+            quotes = self.router.odds_all(m)
+            if quotes:
                 self._budget_left -= 1
-                n = self.db.save_quotes(res)
+                n = self.db.save_quotes(quotes)
                 stats["quotes"] += n
                 stats["odds_matches"] += 1
+                # historique append-only -> mesure du drift du marche
+                nh = self.db.append_odds_history(quotes)
+                if nh:
+                    stats["odds_history"] = stats.get("odds_history", 0) + nh
 
             ko = m.kickoff_utc
             if ko is None:
                 continue
             until_ko = (ko - now).total_seconds() / 3600.0
             if until_ko <= lineups_hours:
-                if self._micro(m, "injuries", self.router.injuries):
+                if self._micro_injuries(m):
                     stats["micro"] += 1
                 if self._micro(m, "lineups", self.router.lineups):
                     stats["micro"] += 1
@@ -318,6 +430,38 @@ class Pipeline:
         self.ev_store.add(m.match_id, kind, label, value, src or "router")
         return True
 
+    def _micro_injuries(self, m: Match) -> bool:
+        """Absences fusionnees en UNION multi-sources : chaque joueur repere par
+        N'IMPORTE QUELLE source saine est retenu ; doublons dedupliques. Le
+        nombre de sources concurantes alimente la corroboration (confiance)."""
+        marker = f"micro:{m.match_id}:injuries"
+        last = self.db.kv_get(marker)
+        if last:
+            try:
+                if (now_utc() - datetime.fromisoformat(last)).total_seconds() < 6 * 3600:
+                    return False
+            except Exception:
+                pass
+        if self._budget_left <= 0:
+            return False
+        self._budget_left -= 1
+        data, sources = None, []
+        try:
+            data, sources = self.router.injuries_all(m)
+        except Exception as e:
+            self.log.debug("injuries %s : %r", m.match_id, e)
+            data, sources = None, []
+        self.db.kv_set(marker, now_utc().isoformat())
+        if not data:
+            return False
+        total = sum(len(v) for v in data.values())
+        label = f"Absences reperees ({total}) [union de {len(sources)} source(s)]"
+        # valeur COMPLETE : sert ensuite au modele d'absences (count_absences)
+        value = {k: v[:20] for k, v in data.items()}
+        self.ev_store.add(m.match_id, "injuries", label, value,
+                          "+".join(sources) or "router")
+        return True
+
     # ================= analyse =================
     def analyze(self, now: datetime) -> Dict[str, int]:
         hours = float(self.cfg.get("schedule.analyze_window_hours", 30))
@@ -328,6 +472,15 @@ class Pipeline:
         hf = float(self.cfg.get("analysis.home_adv_factor", 1.15))
         rho = float(self.cfg.get("analysis.rho_dixon_coles", -0.05))
         ref_weight = float(self.cfg.get("analysis.referee_weight", 0.55))
+        ext_elos: Dict[str, Dict] = {}
+        try:
+            ext_elos = self.db.external_elos("clubelo") or {}
+        except Exception:
+            ext_elos = {}
+        ext_weight = float(self.cfg.get("analysis.external_elo_weight", 0.35))
+        calib = Calibrator(self.db,
+                           alpha=float(self.cfg.get("calibration.alpha", 12.0)),
+                           min_n=int(self.cfg.get("calibration.min_n", 4)))
 
         # --- historiques des equipes concernees ---
         team_norms = set()
@@ -371,7 +524,28 @@ class Pipeline:
             sup = None
             if eh and ea and eh[1] >= elo_min_games and ea[1] >= elo_min_games:
                 sup = supremacy(eh[0], ea[0], hfa=elo_hfa)
+                # croisement avec l'Elo EXTERNE : deux lectures independantes de
+                # la force des equipes -> suprematie blendee, jamais aveugle
+                sup_ext = _external_sup(ext_elos, m.home_norm, m.away_norm, elo_hfa)
+                if sup_ext is not None and ext_weight > 0:
+                    sup = (1.0 - ext_weight) * sup + ext_weight * sup_ext
+                elif sup_ext is not None:
+                    sup = sup_ext
             lh, la = _blend_elo(lh, la, sup, elo_weight)
+            # --- absences multi-sources : ajustement borne des attentes de buts ---
+            injuries = self._latest_injuries(m.match_id)
+            if injuries:
+                mh = count_absences(injuries, m.home_norm)
+                ma = count_absences(injuries, m.away_norm)
+                if mh or ma:
+                    fh, fa = absence_factors(
+                        mh, ma,
+                        w_missing=float(self.cfg.get("absences.w_missing", 0.030)),
+                        w_relief=float(self.cfg.get("absences.w_relief", 0.015)))
+                    if fh != 1.0:
+                        lh = max(0.05, lh * fh)
+                    if fa != 1.0:
+                        la = max(0.05, la * fa)
             try:
                 matrix = build_score_matrix(lh, la, rho=rho)
             except Exception as e:
@@ -390,13 +564,26 @@ class Pipeline:
             n_h, n_a = home_p.n, away_p.n
             kinds, missing, risks = self._completeness_inputs(
                 m, best_quotes, home_p, away_p, hp, ap)
+            # Elo externe present des deux cotes -> composante de completude en plus
+            if ext_elos.get(m.home_norm) and ext_elos.get(m.away_norm):
+                kinds.append("external_elo")
             completeness = completeness_score(kinds)
             evidence = self._evidence_bundle(m, home_p, away_p, best_quotes, now)
+            ea1, ea2 = ext_elos.get(m.home_norm), ext_elos.get(m.away_norm)
+            if ea1 and ea2:
+                evidence.append(Evidence(
+                    kind="external_elo", label="Elo externe (ClubElo)",
+                    value={"home": {"club": ea1.get("club"), "elo": ea1.get("elo")},
+                           "away": {"club": ea2.get("club"), "elo": ea2.get("elo")}},
+                    source="clubelo", match_id=m.match_id))
 
+            odds_hist = self.db.odds_history_for(m.match_id)
+            extra_conf = corroboration_bonus(self._injuries_source_count(m.match_id))
             analysis, rec = select_best(
                 m, matrix, probs, props, best_quotes, self.cfg, completeness,
                 risks=risks, missing=missing, evidence=evidence,
-                n_history_home=n_h, n_history_away=n_a)
+                n_history_home=n_h, n_history_away=n_a,
+                calibrator=calib, odds_hist=odds_hist, extra_conf=extra_conf)
             stats["analyzed"] += 1
             if rec is not None:
                 self.db.save_recommendation(rec)
@@ -406,6 +593,7 @@ class Pipeline:
             self.db.kv_set(f"analysis:{m.match_id}", {
                 "lambda_home": round(lh, 3), "lambda_away": round(la, 3),
                 "elo_sup": (round(sup, 3) if sup is not None else None),
+                "external_elo": bool(ext_elos.get(m.home_norm) and ext_elos.get(m.away_norm)),
                 "corners_mean": round(props.corners_mean(), 2),
                 "cards_mean": round(props.cards_mean(), 2),
                 "completeness": completeness, "missing": missing,
@@ -545,26 +733,136 @@ class Pipeline:
                                 source="quotes", match_id=m.match_id))
         return out
 
+    def _latest_injuries(self, match_id: str) -> Optional[dict]:
+        """Derniere preuve 'injuries' du match (evidence_for : plus recent d'abord)."""
+        for e in self.db.evidence_for(match_id):
+            if e.get("kind") == "injuries" and isinstance(e.get("value"), dict):
+                return e["value"]
+        return None
+
+    def _injuries_source_count(self, match_id: str) -> int:
+        """Nombre de sources distinctes ayant rapporte des absences (corroboration)."""
+        names = set()
+        for e in self.db.evidence_for(match_id):
+            if e.get("kind") != "injuries":
+                continue
+            for part in str(e.get("source") or "").split("+"):
+                if part:
+                    names.add(part)
+        return len(names)
+
     # ================= resultats =================
     def results_update(self, now: datetime) -> Dict[str, int]:
-        """Enregistre les resultats des matchs termines (fenetre 36h passes)."""
+        """Resultats des matchs termines (fenetre 36h passes), CROISES entre
+        sources (desaccord journalise, jamais invente) ; chaque recommandation
+        resolue alimente la calibration Beta-Binomial."""
         before = (now - timedelta(hours=2)).isoformat()
         rows = self.db.pending_outcomes(before)[:80]
-        stats = {"checked": 0, "recorded": 0}
+        stats = {"checked": 0, "recorded": 0, "conflicts": 0, "calibrated": 0}
         for row in rows:
             m = match_from_row(row)
             stats["checked"] += 1
-            res, src = self.router.result(m)
-            if not res or "home_goals" not in res:
+            # --- correction manuelle (bouton Telegram / /corriger) : fait foi ---
+            ov = None
+            if hasattr(self.db, "get_result_override"):
+                try:
+                    ov = self.db.get_result_override(m.match_id)
+                except Exception:
+                    ov = None
+            if ov:
+                try:
+                    hg, ag = float(ov["home_goals"]), float(ov["away_goals"])
+                except Exception:
+                    ov = None
+                else:
+                    self.db.save_outcome(m.match_id, hg, ag)
+                    self.db.exec("UPDATE matches SET status='finished' WHERE match_id=?",
+                                 (m.match_id,))
+                    stats["recorded"] += 1
+                    self.log.info("Resultat %s : %g-%g (corrigé manuellement)",
+                                  m.label(), hg, ag)
+                    try:
+                        stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
+                    except Exception as e:
+                        self.log.debug("calibration %s : %r", m.match_id, e)
+                    continue
+            # --- avis multi-sources : le 1er fait foi, les suivants contre-verifient ---
+            checks = []
+            if hasattr(self.router, "result_all"):
+                try:
+                    checks = [c for c in self.router.result_all(m)
+                              if c[1] and "home_goals" in c[1] and "away_goals" in c[1]]
+                except Exception as e:
+                    self.log.debug("result_all %s : %r", m.match_id, e)
+            primary = None
+            for src, res in checks:
+                try:
+                    hg, ag = float(res["home_goals"]), float(res["away_goals"])
+                except Exception:
+                    continue
+                if primary is None:
+                    primary = (src, hg, ag)
+                    continue
+                if primary[1] != hg or primary[2] != ag:
+                    stats["conflicts"] += 1
+                    self.ev_store.add(
+                        m.match_id, "result_conflict",
+                        f"Desaccord resultats ({src} vs {primary[0]})",
+                        {"primary": {"src": primary[0], "hg": primary[1], "ag": primary[2]},
+                         "check": {"src": src, "hg": hg, "ag": ag}}, src)
+                    self.log.warning("Desaccord resultats %s : %s %g-%g vs %s %g-%g",
+                                     m.label(), primary[0], primary[1], primary[2],
+                                     src, hg, ag)
+            if primary is None:
+                res, src = self.router.result(m)
+                if res and "home_goals" in res and "away_goals" in res:
+                    try:
+                        primary = (src, float(res["home_goals"]), float(res["away_goals"]))
+                    except Exception:
+                        primary = None
+            if primary is None:
                 continue
-            self.db.save_outcome(m.match_id, res["home_goals"], res["away_goals"])
+            src, hg, ag = primary
+            self.db.save_outcome(m.match_id, hg, ag)
             self.db.exec("UPDATE matches SET status='finished' WHERE match_id=?", (m.match_id,))
             stats["recorded"] += 1
-            self.log.info("Resultat %s : %g-%g (%s)", m.label(), res["home_goals"],
-                          res["away_goals"], src)
+            self.log.info("Resultat %s : %g-%g (%s)", m.label(), hg, ag, src)
+            # --- calibration : chaque reco resolue rejoint son bucket ---
+            try:
+                stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
+            except Exception as e:
+                self.log.debug("calibration %s : %r", m.match_id, e)
         if stats["checked"]:
             self.log.info("Resultats : %s", stats)
         return stats
+
+    def _record_calibration(self, match_id: str, hg: float, ag: float) -> int:
+        """Alimente les buckets de calibration avec chaque recommandation resolue."""
+        rows = self.db.query(
+            "SELECT market_key, line, model_prob, payload FROM recommendations "
+            "WHERE match_id=?", (match_id,))
+        calib = Calibrator(self.db,
+                           alpha=float(self.cfg.get("calibration.alpha", 12.0)),
+                           min_n=int(self.cfg.get("calibration.min_n", 4)))
+        n = 0
+        for r in rows:
+            try:
+                p = float(r["model_prob"])
+                outcome = ""
+                try:
+                    outcome = str((json.loads(r["payload"] or "{}")).get("outcome") or "")
+                except Exception:
+                    outcome = ""
+                if not p or not outcome:
+                    continue
+                hit = _hit_of(r["market_key"], r["line"], outcome, hg, ag)
+                if hit is None:
+                    continue
+                calib.record(p, hit)
+                n += 1
+            except Exception:
+                continue
+        return n
 
     # ================= orchestration =================
     def history_ready(self) -> bool:

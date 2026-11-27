@@ -14,11 +14,26 @@ seules les recommandations validées sont poussées.
   lambdas Poisson/Dixon-Coles pour la **comparabilité inter-ligues**.
 - **Collecte** : cotes live multi-bookmakers, compos/absences (Sofascore si accessible),
   arbitres, stats.
+- **Enrichissement multi-plateformes** : ClubElo (Elo inter-championnats, poids dédié
+  dans les preuves), backfill xG **Understat + FBref**, **OpenLigaDB**, **TheSportsDB**
+  (contre-vérification des résultats) ; cotes et absences sont **fusionnées entre
+  sources** (anti-doublon), les désaccords sont journalisés (jamais inventés) et la
+  **corroboration multi-sources** renforce la confiance.
+- **Calibration** : Beta-Binomial par bucket de probabilité — le modèle apprend de ses
+  propres résultats et ajuste ses probabilités (`python main.py backfill` pré-remplit
+  Elo ClubElo + xG historiques).
+- **Absences & drift** : poids absents/retours paramétrables dans le modèle de buts ;
+  détection de dérive des cotes (historique borné, snapshot 24 h) → bonus de confiance
+  ou risque majoré.
+- **Correction** : bouton **« ✏️ Corriger le résultat »** sous chaque reco envoyée —
+  répondez `2-1` en chat (ou `/corriger <équipe/id> 2-1`) : le score devient la
+  **référence officielle** du match, prioritaire sur les sources automatiques, et
+  alimente la calibration.
 - **Sélection** : tous les marchés cotés évalués (1X2, O/U, BTTS, AH, team totals, corners,
   cartons, tirs) → meilleure EV plafonnée par des garde-fous (edge absurde → NO-BET,
   complétude < 55 % → NO-BET, historique < 6 matchs → NO-BET).
 - **Telegram** : pousses throttled, anti-doublon, max 2 messages/match, **commandes de
-  contrôle** (le bot reste 100 % autonome, Telegram = télécommande) :
+  contrôle** (le bot reste 100 % autonome, Telegram = télécommande) : 
 
 | Commande | Effet |
 |---|---|
@@ -30,6 +45,7 @@ seules les recommandations validées sont poussées.
 | `/health` | santé des sources (ok/erreurs) |
 | `/config` | paramètres actifs (token masqué) |
 | `/once` | force un cycle complet immédiat |
+| `/corriger <équipe/id> <hg>-<ag>` | impose le score d'un match (référence manuelle) |
 | `/menu`, `/aide`, `/start` | aide (menu des commandes) |
 | `/help` | aide |
 
@@ -39,6 +55,7 @@ seules les recommandations validées sont poussées.
 pip install -r requirements.txt
 python main.py setup-chat     # après un /start au bot
 python main.py once           # un cycle réel
+python main.py backfill       # (optionnel) pré-remplit Elo ClubElo + xG Understat/FBref
 python main.py run            # boucle 24/7
 ```
 
@@ -86,7 +103,8 @@ python -m pytest tests/ -q
 
 ## Limites (transparence)
 
-- Les absences/compositions dépendent de Sofascore, souvent bloqué (403) hors datacenter :
+- Les absences/compositions dépendent surtout de Sofascore, souvent bloqué (403) hors
+  datacenter ; les autres sources (ESPN, TheSportsDB) complètent quand elles le peuvent :
   les matchs concernés portent un risque explicite et plafonnent en complétude (voulu).
 - Cotes gratuites (ESPN, football-data closing) : couverture surtout 1X2 + totals.
 - Modèle statistique non calibré par ligue ; les garde-fous réduisent les faux positifs,

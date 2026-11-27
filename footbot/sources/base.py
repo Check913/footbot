@@ -4,6 +4,8 @@ import logging
 from datetime import date
 from typing import Dict, List, Optional
 
+from ..crossref import union_absences
+
 
 class SourceAdapter:
     """Un adapteur implemente ce qu'il sait faire ; le routeur chaine les sources."""
@@ -89,3 +91,52 @@ class SourceRouter:
 
     def result(self, match):
         return self._call("fetch_result", match)
+
+    # ---------- unions multi-sources (croisement des plateformes) ----------
+    def odds_all(self, match) -> list:
+        """Union des cotes de TOUTES les sources saines (pas seulement la 1re) :
+        chaque bookmaker/source ajoute une ligne distincte (PK dedup DB), ce qui
+        augmente la profondeur du marche et la diversite des lignes cotees."""
+        out: list = []
+        for ad in self.adapters:
+            if not ad.healthy():
+                continue
+            fn = getattr(ad, "fetch_odds", None)
+            if fn is None:
+                continue
+            rows = ad._guard(fn, match)
+            if rows:
+                out.extend(rows)
+        return out
+
+    def injuries_all(self, match):
+        """UNION dedupliquee des indisponibles de toutes les sources saines
+        + liste des sources concurantes (corroboration)."""
+        maps, names = [], []
+        for ad in self.adapters:
+            if not ad.healthy():
+                continue
+            fn = getattr(ad, "fetch_injuries", None)
+            if fn is None:
+                continue
+            data = ad._guard(fn, match)
+            if isinstance(data, dict) and data:
+                maps.append(data)
+                names.append(ad.name)
+        if not maps:
+            return None, []
+        return union_absences(*maps), names
+
+    def result_all(self, match):
+        """Tous les avis resultats independants disponibles : [(source, {home_goals, away_goals})]."""
+        out: List[tuple] = []
+        for ad in self.adapters:
+            if not ad.healthy():
+                continue
+            fn = getattr(ad, "fetch_result", None)
+            if fn is None:
+                continue
+            data = ad._guard(fn, match)
+            if isinstance(data, dict) and "home_goals" in data and "away_goals" in data:
+                out.append((ad.name, data))
+        return out

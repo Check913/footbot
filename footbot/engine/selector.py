@@ -86,11 +86,50 @@ def _props_prob(props_model, market_key: str, line: Optional[float], outcome: st
         return None
 
 
+def _drift_factor(odds_hist, market_key: str, line, outcome: str):
+    """Tendance du marche pour UNE selection : (variation de cote en %, nb points).
+    > 0 = la cote s'allonge (le marche s'ecarte de notre lecture) ; < 0 = elle se
+    resserre (le marche confirme). None si pas assez d'historique. Serie par
+    bookmaker (jamais de melange de bookmakers dans une meme serie)."""
+    try:
+        rows = []
+        for r in (odds_hist or []):
+            if r.get("market_key") != market_key or r.get("outcome") != outcome:
+                continue
+            rl = r.get("line")
+            if (rl is None) != (line is None):
+                continue
+            if line is not None and abs(float(rl) - float(line)) > 1e-9:
+                continue
+            rows.append(r)
+        if len(rows) < 3:
+            return None
+        by_book: Dict[str, List[dict]] = {}
+        for r in rows:
+            by_book.setdefault(str(r.get("bookmaker") or "?"), []).append(r)
+        series = max(by_book.values(), key=len)
+        if len(series) < 3:
+            return None
+        series.sort(key=lambda r: str(r.get("fetched_at") or ""))
+        first, last = float(series[0]["decimal_odds"]), float(series[-1]["decimal_odds"])
+        if first <= 1.0:
+            return None
+        return ((last - first) / first, len(series))
+    except Exception:
+        return None
+
+
 def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
                 cfg, completeness: float, risks: List[str],
                 missing: List[str], evidence: List,
-                n_history_home: int, n_history_away: int) -> Tuple[Analysis, Optional["Recommendation"]]:
-    """Construit l'analyse complete puis la meilleure recommandation validee."""
+                n_history_home: int, n_history_away: int,
+                calibrator=None, odds_hist=None, extra_conf: float = 0.0
+                ) -> Tuple[Analysis, Optional["Recommendation"]]:
+    """Construit l'analyse complete puis la meilleure recommandation validee.
+
+    calibrator : Calibrator Beta-Binomial (reajuste p vers la frequence observee).
+    odds_hist  : historique des cotes du match (drift du marche).
+    extra_conf : bonus de confiance multi-sources (corroboration), deja borne."""
     from ..models import Recommendation
     min_ev = float(cfg.get("analysis.min_ev", 0.03))
     min_edge = float(cfg.get("analysis.min_edge", 0.04))
@@ -104,6 +143,9 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
     # donnees lacunaires), pas de la valeur gratuite. On refuse ces paris.
     max_edge_plausible = float(cfg.get("analysis.max_edge_plausible", 0.20))
     max_prob_plausible = float(cfg.get("analysis.max_prob_plausible", 0.90))
+    drift_bonus_max = float(cfg.get("analysis.drift_bonus_max", 0.04))
+    drift_min_points = int(cfg.get("analysis.drift_min_points", 6))
+    drift_suspect_change = float(cfg.get("analysis.drift_suspect_change", 0.15))
 
     analysis = Analysis(match_id=match.match_id)
     analysis.completeness = completeness
@@ -118,15 +160,27 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
             p = _props_prob(props_model, mkey, line, outcome)
         if p is None:
             continue
+        if calibrator is not None:
+            # calibration bayesienne : p rejoint la frequence reelle observee
+            # historiquement dans ce bucket (le bot n'insiste JAMAIS sur ses biais)
+            p = calibrator.adjust(p)
         odds = float(row["odds"])
         ev = p * odds - 1.0
         edge = p - 1.0 / odds
+        notes = ""
+        drift = _drift_factor(odds_hist, mkey, line, outcome) if odds_hist else None
+        if drift is not None:
+            change, npts = drift
+            if npts >= drift_min_points and change >= drift_suspect_change:
+                notes = (f"marche s'ecarte : cotes {change:+.1%} sur {npts} points "
+                         "-> desaccord croissant modele/marche")
         evaluations.append(MarketEval(
-            market_key=mkey, line=line, selection=_label(match, mkey, line, outcome),
+            market_key=mkey, line=line, outcome=outcome,
+            selection=_label(match, mkey, line, outcome),
             model_prob=p, fair_odds=(1.0 / p) if p > 0 else float("inf"),
             best_quote=Quote(match.match_id, mkey, line, outcome, odds,
                              row.get("bookmaker", "?"), row.get("source", "?")),
-            ev=ev, edge=edge, playable=True))
+            ev=ev, edge=edge, playable=True, notes=notes))
 
     # Marchés modélisés sans cote repérée (info) : meilleurs candidats du modèle
     unquoted: List[MarketEval] = []
@@ -152,7 +206,7 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
                     if p is None:
                         continue
                     unquoted.append(MarketEval(
-                        market_key=mkey, line=line,
+                        market_key=mkey, line=line, outcome=outcome,
                         selection=_label(match, mkey, line, outcome),
                         model_prob=p, fair_odds=1.0 / p if p > 0 else float("inf"),
                         playable=False,
@@ -177,6 +231,10 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
             e.notes = (f"edge {e.edge:+.0%} hors bornes (> {max_edge_plausible:.0%}) "
                        f"ou proba modele {e.model_prob:.0%} > {max_prob_plausible:.0%} : "
                        "desaccord modele/marche majeur, modele probablement biaise")
+            suspect.append(e)
+        elif e.notes and "marche s'ecarte" in e.notes:
+            # le marche s'ecarte massivement de notre lecture : on refuse ce pari
+            e.playable = False
             suspect.append(e)
     qualified = [e for e in evaluations
                  if (e.ev or -1) >= min_ev and (e.edge or -1) >= min_edge
@@ -204,9 +262,22 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
             + 0.15 * (0.4 if props_model.ref is None else 1.0)
             + 0.15 * (0.6 if any(e.market_key == "BTTS" and not e.playable for e in unquoted) else 1.0)
             + 0.15 * min(1.0, len({r.get('bookmaker') for r in best_quotes.values()}) / 4.0))
-    conf = max(0.0, min(1.0, conf))
+    conf = max(0.0, min(1.0, conf + extra_conf))
     if any("inter-ligues" in r for r in risks):
         conf *= 0.85  # calibration inter-championnats approximative
+
+    # ---- drift du marche sur la selection retenue (bonus borne) ----
+    best_drift = _drift_factor(odds_hist, best.market_key, best.line, best.outcome) \
+        if odds_hist else None
+    if best_drift is not None:
+        change, npts = best_drift
+        if npts >= drift_min_points:
+            # cotes qui se resserrent -> le marche confirme (legere bonus) ;
+            # cotes qui s'allongent -> defaveur. Ajustement clampé a +-drift_bonus_max.
+            conf = max(0.0, min(1.0, conf + max(-drift_bonus_max,
+                                                min(drift_bonus_max, -change * 0.25))))
+            tag = f"drift marche {change:+.1%} ({npts} pts)"
+            best.notes = (best.notes + " | " + tag).strip(" |") if best.notes else tag
 
     # ---- mise Kelly plafonnee ----
     b = best.best_quote.decimal_odds - 1.0
@@ -220,6 +291,7 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
         odds=best.best_quote.decimal_odds, model_prob=best.model_prob,
         edge=best.edge, ev=best.ev, confidence=conf, stake_units=stake,
         bookmaker=f"{best.best_quote.bookmaker} ({best.best_quote.source})",
+        outcome=best.outcome,
         alternates=[{"selection": e.selection, "odds": e.best_quote.decimal_odds,
                      "ev": round(e.ev, 4), "prob": round(e.model_prob, 4)}
                     for e in runner[:3]],
