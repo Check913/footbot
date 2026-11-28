@@ -2,7 +2,13 @@ name: footbot
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # toutes les 30 minutes (UTC)
+    # Toutes les 2 h (UTC). Optimise pour le quota Actions gratuit
+    # (2000 min/mois pour depot prive, ~1-2 min/run avec le cache pip).
+    # Le bot local (run_h24.bat sur le PC) tourne en 60 s et couvre le temps
+    # reel ; ce cron est la gardee de secours quand le PC est eteint.
+    # Pour revenir a toutes les 30 min : cron "*/30 * * * *" mais ~+1000
+    # min Actions/mois (risque de re-blocage facturation en fin de mois).
+    - cron: "0 */2 * * *"
   workflow_dispatch: {}       # lancement manuel possible
 
 concurrency:
@@ -19,6 +25,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip          # requirements.txt minimes -> install ~15 s
 
       - name: Install dependencies
         run: |
@@ -38,6 +45,41 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py ci-once
+
+      # Alerte Telegram si le cycle echoue : le user sait immediatement que
+      # quelque chose ne va pas (ne se declenche PAS si le job n'a pas pu
+      # demarrer du tout, ex. blocage facturation - GitHub envoie alors son
+      # propre email d'echec).
+      - name: Alerte Telegram si echec
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          tok = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          chat = os.environ.get("TELEGRAM_CHAT_ID", "")
+          if not tok or not chat:
+              print("Secrets Telegram absents -> pas d'alerte")
+              raise SystemExit(0)
+          base = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          url = "%s/%s/actions/runs/%s" % (
+              base, os.environ.get("GITHUB_REPOSITORY", ""),
+              os.environ.get("GITHUB_RUN_ID", ""))
+          msg = ("ALERTE FootBot : le cycle GitHub Actions a ECHOUE.\n"
+                 "Le bot local prend le relais si le PC est allume.\n"
+                 "Run : " + url)
+          data = json.dumps({"chat_id": chat, "text": msg}).encode()
+          req = urllib.request.Request(
+              "https://api.telegram.org/bot%s/sendMessage" % tok,
+              data=data, headers={"Content-Type": "application/json"})
+          try:
+              urllib.request.urlopen(req, timeout=20)
+              print("Alerte envoyee")
+          except Exception as exc:
+              print("Alerte impossible (non bloquant) :", exc)
+          PY
 
       - name: Save data cache
         if: always()
