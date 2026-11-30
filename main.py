@@ -87,6 +87,13 @@ def cmd_ci_once(cfg, log, args):
                 summary["chasse"] = "livree"
             except Exception:
                 log.exception("Envoi de la chasse (CI) impossible")
+    # digest quotidien des values : en CI le scheduler ne tourne pas
+    vh = getattr(pipeline, "valuehunt", None)
+    if vh is not None:
+        try:
+            vh.maybe_digest(bot)
+        except Exception:
+            log.exception("Digest value impossible (CI)")
     summary["pushed"] = bot.push_pending()
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
 

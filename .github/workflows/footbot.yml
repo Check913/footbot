@@ -2,13 +2,12 @@ name: footbot
 
 on:
   schedule:
-    # Toutes les heures (UTC) : le bot vit UNIQUEMENT sur GitHub (pas de bot
-    # local). Chaque run repond aussi aux commandes Telegram en attente
-    # (/status, /chasse...) -> latence de reponse <= ~1 h + delai GitHub.
-    # Quota depot prive : ~24 runs/jour x 1-2 min ~= 900-1200 min/mois
-    # (limite gratuite 2000). Les crons GitHub peuvent etre retardees de
-    # 0-50 min en charge : c'est normal, le run finit toujours par partir.
-    - cron: "0 * * * *"
+    # Toutes les 10 minutes (UTC) : le bot vit UNIQUEMENT sur GitHub (pas de
+    # bot local). Depot PUBLIC -> minutes Actions illimitees, aucune limite
+    # de facturation. Chaque run repond aux commandes Telegram (/status,
+    # /chasse...) -> latence de reponse ~10 min max (+ delai de file GitHub).
+    # Les crons GitHub peuvent etre retardees sous charge : c'est normal.
+    - cron: "*/10 * * * *"
   workflow_dispatch: {}       # lancement manuel possible
 
 concurrency:
