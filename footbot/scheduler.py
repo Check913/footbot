@@ -32,6 +32,7 @@ class Scheduler:
         self.commands = Commands(cfg, pipeline.db, bot, log)
         self._last_discover_day = None
         self._last_results_day = None
+        self._last_digest_day = None
         self._stop = asyncio.Event()
 
     # ---------------- points fixes ----------------
@@ -102,6 +103,16 @@ class Scheduler:
             self._last_results_day = day
             await loop.run_in_executor(self._pool, self._safe, "resultats",
                                        self.pipeline.results_update)
+
+        # digest quotidien des values fortes (chasse aux values, jamais de repos)
+        vh = getattr(self.pipeline, "valuehunt", None)
+        if vh is not None:
+            dg_min = self._cron_minutes(str(self.cfg.get("value.digest_cron", "11:30")))
+            if (now_local.hour * 60 + now_local.minute) >= dg_min and \
+                    self._last_digest_day != day:
+                self._last_digest_day = day
+                await loop.run_in_executor(self._pool, self._safe, "digest-value",
+                                           vh.maybe_digest, self.bot)
 
         # push (rapide, mais isole quand meme)
         await loop.run_in_executor(self._pool, self._safe, "push", self.bot.push_pending)

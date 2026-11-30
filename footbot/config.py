@@ -27,6 +27,7 @@ DEFAULTS = {
             "espn_scoreboard": 20 * 60,
             "espn_sched": 12 * 3600,
             "espn_injuries": 6 * 3600,
+            "espn_standings": 24 * 3600,
             "sofa_events": 20 * 60,
             "sofa_lineups": 15 * 60,
             "sofa_missing": 60 * 60,
@@ -124,6 +125,30 @@ DEFAULTS = {
     "calibration": {
         "alpha": 12.0,               # a priori Beta (pseudo-observations)
         "min_n": 4,                  # nb d'observations min avant reajustement
+    },
+    "agents": {
+        "enabled": True,             # equipe multi-agents + conscience
+        "context_requests_per_cycle": 40,  # budget requetes scraping contexte/cycle
+    },
+    "value": {
+        "vstrong_edge": 0.07,        # edge min pour badge VALUE FORTE
+        "vstrong_score": 65,         # value_score min pour badge VALUE FORTE
+        "digest_enabled": True,      # digest quotidien Telegram des meilleures values
+        "digest_cron": "11:30",      # heure locale d'envoi du digest
+        "digest_top": 6,             # nb de values dans le digest
+        "focus_top": 5,              # nb de matchs prioritaires dans la collecte
+    },
+    "falsifier": {
+        "max_quote_age_h": 48,       # cote plus vieille que X h -> non fiable
+        "outlier_dev": 0.30,         # best-quote eloignee de la mediane de 30%+
+        "thin_history": 8,           # moins de X matchs d'historique -> donnees fines
+        "drift_against": 0.12,       # cote s'elonge de 12%+ contre notre pick
+        "calib_min_n": 8,            # calibration : n observations mini
+        "calib_bad_gap": 0.06,       # frequence reelle < p - 6 pts -> surconfiance
+        "low_completeness": 0.65,    # donnees trop lacunaires
+        "heavy_absences": 4,         # absences lourdes cote pick
+        "stale_form_days": 21,       # forme plus ancienne que X jours
+        "max_margin": 0.12,          # marge bookmaker anormalement large
     },
     "absences": {
         "w_missing": 0.030,          # cout par indisponible serieux (-3% attaque)

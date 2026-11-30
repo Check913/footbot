@@ -317,3 +317,43 @@ class EspnSource(SourceAdapter):
                 rows.sort(key=lambda s: s.date, reverse=True)
                 out[tnorm] = rows[:15]
         return out
+
+    def fetch_standings(self, slug: str) -> Optional[Dict[str, Dict]]:
+        """Classement officiel de la ligue (API publique ESPN, cache 24 h).
+        Retourne {team_norm: {"rank": int|None, "points": float|None}}.
+        Utilise par l'agent Contexte ; degradation gracieuse si l'endpoint
+        n'existe pas pour cette ligue (aucune donnee inventee)."""
+        res = self.fetch.get(f"{BASE}/{slug}/standings",
+                             kind="espn_standings", respect_robots=False)
+        if res is None:
+            self._fail("standings")
+            return None
+        self._ok()
+        try:
+            data = res.json()
+        except Exception as e:
+            self._fail(repr(e))
+            return None
+        out: Dict[str, Dict] = {}
+        for child in data.get("children") or []:
+            entries = ((child.get("standings") or {}).get("entries")) or []
+            for entry in entries:
+                team = entry.get("team") or {}
+                nm = (team.get("displayName") or "").strip()
+                if not nm:
+                    continue
+                rank = pts = None
+                for s in entry.get("stats") or []:
+                    nm_s = str(s.get("name") or "")
+                    if nm_s == "rank" and rank is None:
+                        try:
+                            rank = int(s.get("value"))
+                        except Exception:
+                            rank = None
+                    elif nm_s == "points" and pts is None:
+                        try:
+                            pts = float(s.get("value"))
+                        except Exception:
+                            pts = None
+                out[norm_team(nm)] = {"rank": rank, "points": pts}
+        return out or None

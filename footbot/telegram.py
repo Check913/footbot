@@ -168,8 +168,13 @@ class TelegramBot:
     def build_message(self, rec, is_update: bool = False) -> str:
         e = html.escape
         head = "🔁 <b>MISE A JOUR</b>\n" if is_update else ""
+        consc = getattr(rec, "conscience", None) or {}
+        badge = ""
+        if consc.get("strong"):
+            badge = ("\n💎 <b>VALUE FORTE</b> — conscience "
+                     f"{float(consc.get('value_score') or 0):.0f}/100")
         lines = [
-            head + f"⚽ <b>{e(rec.match_label)}</b>",
+            head + f"⚽ <b>{e(rec.match_label)}</b>" + badge,
             f"🏆 {e(rec.league_label or 'Ligue inconnue')} — 🕐 {self._fmt_ko(rec.kickoff_utc)}",
             "",
             f"🎯 <b>{e(rec.selection)}</b>",
@@ -190,6 +195,20 @@ class TelegramBot:
         if rec.risks:
             lines += ["", "<b>Risques / invalidation :</b>"] + \
                      [f"⚠️ {e(r)}" for r in rec.risks[:4]]
+        if consc:
+            lines += ["", f"<b>Conscience :</b> {e(str(consc.get('verdict') or ''))} "
+                      f"(score {float(consc.get('value_score') or 0):.0f}/100)"]
+            for r in (consc.get("reasons") or [])[:3]:
+                lines.append(f"• {e(str(r))}")
+        ags = getattr(rec, "agents", None) or []
+        if ags:
+            try:
+                ag_txt = " | ".join(
+                    f"{e(str(a.get('agent', '?')))} {e(str(a.get('stance', '')))} "
+                    f"({float(a.get('weight') or 0):.2f})" for a in ags[:4])
+                lines.append(f"<b>Agents :</b> {ag_txt}")
+            except Exception:
+                pass
         lines += ["", "<i>Jeu responsable : mise unité = 1% de bankroll. "
                       "Aucun pari forcé — ceci est une analyse, pas un conseil financier.</i>"]
         return "\n".join(lines)
@@ -254,7 +273,9 @@ class TelegramBot:
                 confidence=r["confidence"], stake_units=r["stake_units"],
                 bookmaker=payload.get("bookmaker", ""),
                 alternates=payload.get("alternates", []),
-                risks=payload.get("risks", []))
+                risks=payload.get("risks", []),
+                conscience=payload.get("conscience") or {},
+                agents=payload.get("agents") or [])
             rec.match_label, rec.league_label = self._labels_from_db(r)
             is_update, upd_key = self._update_state(r)
             if is_update is None:

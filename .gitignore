@@ -22,3 +22,8 @@ Thumbs.db
 
 # bases de test locales
 data_test/
+
+# secrets & etat runtime (passerelle Telegram locale)
+vf_tg_token.txt
+vf_gate_offset.json
+vf_gate_pending.json

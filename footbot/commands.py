@@ -7,7 +7,7 @@ Securite : seules les mises a jour provenant du chat_id configure sont traitees 
 toute autre origine est ignoree (journalisee).
 
 Commandes : /start /help /menu /status /today /recs /match <texte|id> /stats
-            /health /config /once /corriger <texte|id> <hg>-<ag>
+            /health /config /once /corriger <texte|id> <hg>-<ag> /value /agents
 Bouton inline « Corriger le résultat » sous chaque reco envoyée -> le score
 répondu en chat devient la référence officielle du match (result_overrides).
 """
@@ -25,6 +25,8 @@ HELP = """FootBot — commandes (bot 100% autonome, Telegram = telecommande)
 /recs — dernieres recommandations (envoyees / en attente)
 /match <equipe ou id> — analyse detaillee d'un match
 /stats — volumetrie DB + top Elo interne
+/value — radar des values du moment (conscience + agents)
+/agents — credibilite des agents + lecons de la conscience
 /health — sante des sources (ok/erreurs)
 /config — parametres actifs (token masque)
 /once — force un cycle complet immediat
@@ -110,6 +112,7 @@ class Commands:
             "/stats": self.cmd_stats, "/health": self.cmd_health,
             "/config": self.cmd_config, "/once": self.cmd_once,
             "/corriger": self.cmd_corriger,
+            "/value": self.cmd_value, "/agents": self.cmd_agents,
         }.get(cmd)
         if handler is None:
             reply = f"Commande inconnue : {cmd}\n\n{HELP}"
@@ -387,6 +390,41 @@ class Commands:
         if pairs:
             lines += ["", "Top Elo interne :",
                       ", ".join(f"{t} {v:.0f}" for t, v in pairs)]
+        return self._cap("\n".join(lines))
+
+    def cmd_value(self, arg: str = "") -> str:
+        """Radar des values du moment (classement de la conscience + digest)."""
+        try:
+            from .agents.valuehunt import ValueHunt
+            vh = ValueHunt(self.cfg, self.db, self.log)
+            txt = vh.digest_text()
+        except Exception as e:
+            return f"Value hunt indisponible : {e!r}"
+        return self._cap(txt or "Value hunt vide.")
+
+    def cmd_agents(self, arg: str = "") -> str:
+        """Credibilite des agents + lecons apprises par la conscience."""
+        lines = ["🤖 Credibilite des agents (precision ponderee) :"]
+        rows = self.db.query("SELECT * FROM agent_scores ORDER BY acc DESC")
+        if rows:
+            for r in rows:
+                lines.append(f"• {r['agent']} : {float(r['acc']) * 100:.0f}% "
+                             f"(n={int(r['n_claims'] or 0)})")
+        else:
+            lines.append("Aucune affirmation evaluee pour l'instant.")
+        try:
+            lessons = self.db.lessons() or {}
+        except Exception:
+            lessons = {}
+        if lessons:
+            lines += ["", "Lecons de la conscience (regles du verificateur) :"]
+            for rule, v in sorted(lessons.items()):
+                rej = int(v.get("n_reject") or 0)
+                rejw = int(v.get("n_reject_wrong") or 0)
+                sup = int(v.get("n_support") or 0)
+                supw = int(v.get("n_support_wrong") or 0)
+                lines.append(f"• {rule} : rejets {rej - rejw}/{rej} justifies, "
+                             f"soutiens {sup - supw}/{sup}")
         return self._cap("\n".join(lines))
 
     def cmd_health(self, arg: str = "") -> str:

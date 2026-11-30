@@ -127,4 +127,6 @@ class Recommendation:
     alternates: List[Dict[str, Any]] = field(default_factory=list)
     evidence: List[Evidence] = field(default_factory=list)
     risks: List[str] = field(default_factory=list)
+    conscience: Dict[str, Any] = field(default_factory=dict)  # verdict de la conscience
+    agents: List[Dict[str, Any]] = field(default_factory=list)  # bilan des agents IA
     created_at: datetime = field(default_factory=utcnow)

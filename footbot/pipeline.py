@@ -197,6 +197,17 @@ class Pipeline:
         self._budget_left = 0
         self._hist_budget = 0
         self._elos: Dict[str, tuple] = {}   # norm -> (elo, n_matchs)
+        # --- equipe multi-agents + conscience (import differe : evite cycle) ---
+        self.team = None
+        self.valuehunt = None
+        if bool(cfg.get("agents.enabled", True)):
+            try:
+                from .agents import build_team
+                from .agents.valuehunt import ValueHunt
+                self.team = build_team(cfg, db, log, router)
+                self.valuehunt = ValueHunt(cfg, db, log)
+            except Exception as e:
+                log.warning("Agents IA indisponibles : %r", e)
 
     # ================= decouverte =================
     def discover(self, d: date) -> Dict[str, int]:
@@ -293,6 +304,13 @@ class Pipeline:
         self._budget_left = budget
         matches = self._window_matches(now, hours)
         matches = matches[:int(self.cfg.get("analysis.max_matches_analyzed_per_cycle", 80))]
+        # --- chasse aux values : les matchs porteurs de values confirmees par la
+        # conscience sont collectes en PRIORITE (cotes fraiches indispensables) ---
+        if self.valuehunt is not None:
+            try:
+                matches = self.valuehunt.focus_order(matches, now)
+            except Exception as e:
+                self.log.debug("focus_order : %r", e)
         stats = {"odds_matches": 0, "quotes": 0, "micro": 0, "history_rows": 0,
                  "skipped_budget": 0}
         self._hist_budget = int(self.cfg.get("analysis.max_history_requests_per_cycle", 30))
@@ -585,6 +603,26 @@ class Pipeline:
                 n_history_home=n_h, n_history_away=n_a,
                 calibrator=calib, odds_hist=odds_hist, extra_conf=extra_conf)
             stats["analyzed"] += 1
+            consc_info = None
+            if rec is not None and self.team is not None:
+                # --- conscience : examen multi-agents AVANT toute publication ---
+                ctx = {"match": m, "rec": rec, "best_quotes": best_quotes,
+                       "odds_hist": odds_hist, "completeness": completeness,
+                       "risks": risks, "missing": missing,
+                       "n_hist_home": n_h, "n_hist_away": n_a,
+                       "injuries": injuries, "now": now,
+                       "quotes_fetched_at": self.db.quotes_fetched_at(m.match_id)}
+                try:
+                    rec, consc_info = self.team.review(m, rec, ctx)
+                except Exception as e:
+                    self.log.warning("Conscience %s : %r", m.match_id, e)
+                    consc_info = None
+                if consc_info:
+                    if consc_info.get("strong"):
+                        stats["value_forte"] = stats.get("value_forte", 0) + 1
+                    if consc_info.get("verdict") == "REJECT":
+                        stats["rejected_conscience"] = \
+                            stats.get("rejected_conscience", 0) + 1
             if rec is not None:
                 self.db.save_recommendation(rec)
                 stats["recs"] += 1
@@ -598,6 +636,7 @@ class Pipeline:
                 "cards_mean": round(props.cards_mean(), 2),
                 "completeness": completeness, "missing": missing,
                 "no_bet_reason": analysis.no_bet_reason,
+                "conscience": consc_info,
                 "markets": [{"market": e.market_key, "line": e.line,
                              "selection": e.selection, "prob": round(e.model_prob, 4),
                              "ev": (round(e.ev, 4) if e.ev is not None else None),
@@ -785,6 +824,12 @@ class Pipeline:
                         stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
                     except Exception as e:
                         self.log.debug("calibration %s : %r", m.match_id, e)
+                    if self.team is not None:
+                        try:
+                            stats["learned"] = (stats.get("learned", 0) or 0) + \
+                                self.team.learn_from_result(m.match_id, hg, ag)
+                        except Exception as e:
+                            self.log.debug("learn %s : %r", m.match_id, e)
                     continue
             # --- avis multi-sources : le 1er fait foi, les suivants contre-verifient ---
             checks = []
@@ -832,6 +877,22 @@ class Pipeline:
                 stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
             except Exception as e:
                 self.log.debug("calibration %s : %r", m.match_id, e)
+            if self.team is not None:
+                try:
+                    stats["learned"] = (stats.get("learned", 0) or 0) + \
+                        self.team.learn_from_result(m.match_id, hg, ag)
+                except Exception as e:
+                    self.log.debug("learn %s : %r", m.match_id, e)
+        # --- maintenance quotidienne de la conscience (purge anti-crevasse) ---
+        day_key = f"agents_maint:{now.astimezone(self.tz).date().isoformat()}"
+        if self.team is not None and not self.db.kv_get(day_key):
+            self.db.kv_set(day_key, now_utc().isoformat())
+            try:
+                n = self.team.maintenance()
+                if n:
+                    self.log.info("Maintenance agents : %d findings purges", n)
+            except Exception as e:
+                self.log.debug("maintenance agents : %r", e)
         if stats["checked"]:
             self.log.info("Resultats : %s", stats)
         return stats
@@ -878,4 +939,14 @@ class Pipeline:
             summary["history"] = bool(fdata_ad and fdata_ad.ensure_history())
         summary["collect"] = self.collect(now)
         summary["analyze"] = self.analyze(now)
+        if self.valuehunt is not None:
+            try:
+                top = self.valuehunt.rank_now(3)
+                summary["value_top"] = [
+                    {"label": "%s - %s" % (r.get("home") or "?", r.get("away") or "?"),
+                     "score": round(float(r.get("value_score") or 0), 1),
+                     "verdict": r.get("verdict")}
+                    for r in top]
+            except Exception as e:
+                self.log.debug("value_top : %r", e)
         return summary

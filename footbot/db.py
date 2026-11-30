@@ -73,6 +73,24 @@ CREATE TABLE IF NOT EXISTS result_overrides (
   match_id TEXT PRIMARY KEY, home_goals REAL, away_goals REAL,
   note TEXT, created_utc TEXT
 );
+CREATE TABLE IF NOT EXISTS agent_findings (
+  finding_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  match_id TEXT, agent TEXT, kind TEXT, claim TEXT, stance TEXT,
+  weight REAL, payload TEXT, created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_findings ON agent_findings(match_id);
+CREATE TABLE IF NOT EXISTS agent_scores (
+  agent TEXT PRIMARY KEY, n_claims INTEGER, acc REAL, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS value_verdicts (
+  match_id TEXT, market_key TEXT, verdict TEXT, value_score REAL,
+  reasons TEXT, payload TEXT, scored INTEGER DEFAULT 0, created_at TEXT,
+  PRIMARY KEY (match_id, market_key)
+);
+CREATE TABLE IF NOT EXISTS conscience_lessons (
+  rule TEXT PRIMARY KEY, n_reject INTEGER, n_reject_wrong INTEGER,
+  n_support INTEGER, n_support_wrong INTEGER, updated_at TEXT
+);
 """
 
 
@@ -266,7 +284,9 @@ class DB:
              rec.model_prob, rec.edge, rec.ev, rec.confidence, rec.stake_units,
              json.dumps({"alternates": rec.alternates, "risks": rec.risks,
                         "bookmaker": rec.bookmaker,
-                        "outcome": getattr(rec, "outcome", "")}, ensure_ascii=False),
+                        "outcome": getattr(rec, "outcome", ""),
+                        "conscience": getattr(rec, "conscience", {}),
+                        "agents": getattr(rec, "agents", [])}, ensure_ascii=False),
             rec.created_at.isoformat()))
 
     def sent(self, match_id: str, market_key: str) -> bool:
@@ -414,3 +434,96 @@ class DB:
 
     def health(self) -> Dict[str, Dict]:
         return {r["source"]: dict(r) for r in self.query("SELECT * FROM source_health")}
+
+    # ---------- agents IA / conscience (findings, scores, verdicts, lecons) ----------
+    def add_agent_finding(self, agent: str, match_id: str, kind: str, claim: str,
+                          stance: str, weight: float, payload: str) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO agent_findings
+                   (match_id, agent, kind, claim, stance, weight, payload, created_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (match_id, agent, kind, claim, stance, float(weight), payload, _now_iso()))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def agent_findings(self, match_id: str) -> List[Dict]:
+        return [dict(r) for r in self.query(
+            "SELECT * FROM agent_findings WHERE match_id=? ORDER BY finding_id",
+            (match_id,))]
+
+    def clear_agent_findings(self, match_id: str) -> None:
+        self.exec("DELETE FROM agent_findings WHERE match_id=?", (match_id,))
+
+    def agent_score(self, agent: str) -> Optional[Dict]:
+        rows = self.query("SELECT * FROM agent_scores WHERE agent=?", (agent,))
+        return dict(rows[0]) if rows else None
+
+    def agent_bump(self, agent: str, hit_adj: float, lr: float = 0.12) -> None:
+        """Mise a jour EMWA de la precision de l'agent : acc = acc + lr*(hit - acc).
+        hit_adj in [0..1] (1 reussite, 0 echec, 0.5 push/indetermine).
+        Premiere observation : prior neutre 0.5 (l'agent ne nait ni bon ni mauvais)."""
+        hit_adj = min(1.0, max(0.0, float(hit_adj)))
+        first_acc = 0.5 + float(lr) * (hit_adj - 0.5)
+        self.exec(
+            """INSERT INTO agent_scores(agent, n_claims, acc, updated_at)
+               VALUES (?,1,?,?)
+               ON CONFLICT(agent) DO UPDATE SET
+                 n_claims = n_claims + 1,
+                 acc = max(0.0, min(1.0, agent_scores.acc + ? * (? - agent_scores.acc))),
+                 updated_at = excluded.updated_at""",
+            (agent, first_acc, _now_iso(), float(lr), hit_adj))
+
+    def save_verdict(self, match_id: str, market_key: str, verdict: str,
+                     value_score: float, reasons: List[str], payload: Dict) -> None:
+        self.exec(
+            """INSERT OR REPLACE INTO value_verdicts
+               (match_id, market_key, verdict, value_score, reasons, payload, scored, created_at)
+               VALUES (?,?,?,?,?,?,0,?)""",
+            (match_id, market_key, verdict, float(value_score),
+             json.dumps(reasons, ensure_ascii=False),
+             json.dumps(payload, ensure_ascii=False), _now_iso()))
+
+    def verdict_for(self, match_id: str, market_key: str) -> Optional[Dict]:
+        rows = self.query("SELECT * FROM value_verdicts WHERE match_id=? AND market_key=?",
+                          (match_id, market_key))
+        return dict(rows[0]) if rows else None
+
+    def verdicts_recent(self, limit: int = 50) -> List[Dict]:
+        return [dict(r) for r in self.query(
+            """SELECT v.*, m.home, m.away, m.kickoff_utc AS ko
+               FROM value_verdicts v LEFT JOIN matches m ON m.match_id = v.match_id
+               ORDER BY v.created_at DESC LIMIT ?""", (int(limit),))]
+
+    def unscored_verdicts(self) -> List[Dict]:
+        """Verdicts non encore evalues dont le match a un resultat connu."""
+        return [dict(r) for r in self.query(
+            """SELECT v.* FROM value_verdicts v
+               JOIN outcomes o ON o.match_id = v.match_id
+               WHERE v.scored = 0 LIMIT 200""")]
+
+    def mark_verdict_scored(self, match_id: str, market_key: str) -> None:
+        self.exec("UPDATE value_verdicts SET scored=1 WHERE match_id=? AND market_key=?",
+                  (match_id, market_key))
+
+    def lesson_bump(self, rule: str, field: str) -> None:
+        """field in {n_reject, n_reject_wrong, n_support, n_support_wrong}."""
+        cols = {"n_reject", "n_reject_wrong", "n_support", "n_support_wrong"}
+        if field not in cols:
+            raise ValueError("champ lecon inconnu : %s" % field)
+        self.exec(
+            """INSERT INTO conscience_lessons(rule, {f}, updated_at) VALUES (?,1,?)
+               ON CONFLICT(rule) DO UPDATE SET {f} = {f} + 1,
+                 updated_at = excluded.updated_at""".format(f=field),
+            (rule, _now_iso()))
+
+    def lessons(self) -> Dict[str, Dict]:
+        return {r["rule"]: dict(r) for r in self.query("SELECT * FROM conscience_lessons")}
+
+    def agent_findings_cleanup(self, keep_days: int = 120) -> int:
+        """Purge anti-crevasse : supprime les findings anciens (DB qui grossit)."""
+        cur = self._conn.execute(
+            """DELETE FROM agent_findings WHERE created_at < datetime('now', ?)""",
+            ("-%d days" % int(keep_days),))
+        self._conn.commit()
+        return int(cur.rowcount or 0)
