@@ -74,6 +74,19 @@ def cmd_ci_once(cfg, log, args):
         log.exception("Poll commandes Telegram echoue (le cycle continue)")
     summary = pipeline.run_cycle()
     pipeline.db.kv_set("force_cycle", None)  # un cycle CI est deja complet
+    # reponse a /chasse si demandee entre deux passages (PC eteint)
+    req = pipeline.db.kv_get("value_hunt_request")
+    if req:
+        pipeline.db.kv_set("value_hunt_request", None)
+        chat = (req or {}).get("chat_id")
+        if chat:
+            try:
+                from footbot.agents.valuehunt import ValueHunt
+                bot.send(ValueHunt(cfg, pipeline.db, log).digest_text(),
+                         parse_mode=None, chat_id=chat)
+                summary["chasse"] = "livree"
+            except Exception:
+                log.exception("Envoi de la chasse (CI) impossible")
     summary["pushed"] = bot.push_pending()
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
 

@@ -123,16 +123,18 @@ class TelegramBot:
         return self.api("answerCallbackQuery", **params)
 
     def send(self, text: str, parse_mode="default",
-             buttons: Optional[List[List[tuple]]] = None) -> Optional[int]:
+             buttons: Optional[List[List[tuple]]] = None,
+             chat_id: Optional[Union[int, str]] = None) -> Optional[int]:
         """Envoi d'un message. parse_mode="default" -> config ; None -> texte brut
         (commandes : evite les erreurs d'echappement HTML sur les noms d'equipes).
-        buttons : rangees de couples (label, callback_data) -> clavier inline."""
+        buttons : rangees de couples (label, callback_data) -> clavier inline.
+        chat_id : destinataire explicite (reponses differees type /chasse)."""
         if len(text) > 4096:
             text = text[:4090] + "\n…"
         if self.dry_run:
             self.log.info("[DRY-RUN] Telegram :\n%s\n%s", text, "-" * 60)
             return -1
-        cid = self.chat_id()
+        cid = chat_id if chat_id is not None else self.chat_id()
         if cid is None:
             self.log.warning("Telegram : aucun chat_id connu. Envoyez /start au bot "
                              "puis relancez (ou commande: python main.py setup-chat).")

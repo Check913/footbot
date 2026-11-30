@@ -2,13 +2,13 @@ name: footbot
 
 on:
   schedule:
-    # Toutes les 2 h (UTC). Optimise pour le quota Actions gratuit
-    # (2000 min/mois pour depot prive, ~1-2 min/run avec le cache pip).
-    # Le bot local (run_h24.bat sur le PC) tourne en 60 s et couvre le temps
-    # reel ; ce cron est la gardee de secours quand le PC est eteint.
-    # Pour revenir a toutes les 30 min : cron "*/30 * * * *" mais ~+1000
-    # min Actions/mois (risque de re-blocage facturation en fin de mois).
-    - cron: "0 */2 * * *"
+    # Toutes les heures (UTC) : le bot vit UNIQUEMENT sur GitHub (pas de bot
+    # local). Chaque run repond aussi aux commandes Telegram en attente
+    # (/status, /chasse...) -> latence de reponse <= ~1 h + delai GitHub.
+    # Quota depot prive : ~24 runs/jour x 1-2 min ~= 900-1200 min/mois
+    # (limite gratuite 2000). Les crons GitHub peuvent etre retardees de
+    # 0-50 min en charge : c'est normal, le run finit toujours par partir.
+    - cron: "0 * * * *"
   workflow_dispatch: {}       # lancement manuel possible
 
 concurrency:
@@ -68,7 +68,7 @@ jobs:
               base, os.environ.get("GITHUB_REPOSITORY", ""),
               os.environ.get("GITHUB_RUN_ID", ""))
           msg = ("ALERTE FootBot : le cycle GitHub Actions a ECHOUE.\n"
-                 "Le bot local prend le relais si le PC est allume.\n"
+                 "Le bot ne repondra plus avant le prochain run horaire.\n"
                  "Run : " + url)
           data = json.dumps({"chat_id": chat, "text": msg}).encode()
           req = urllib.request.Request(

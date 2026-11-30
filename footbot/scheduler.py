@@ -87,6 +87,9 @@ class Scheduler:
             self.pipeline.db.kv_set("force_cycle", None)
             await loop.run_in_executor(self._pool, self._safe, "cycle-force",
                                        self.pipeline.run_cycle)
+            # reponse differee a /chasse : top values apres le cycle force
+            await loop.run_in_executor(self._pool, self._safe, "chasse-reponse",
+                                       self._deliver_value_hunt)
 
         # decouverte quotidienne (au premier cycle apres discover_cron)
         disc_min = self._cron_minutes(self.discover_cron)
@@ -132,3 +135,20 @@ class Scheduler:
 
     def _safe_cycle(self):
         return self._safe("cycle", self.pipeline.run_cycle)
+
+    def _deliver_value_hunt(self):
+        """Repond a /chasse : envoie le top values au chat demandeur puis purge."""
+        req = self.pipeline.db.kv_get("value_hunt_request")
+        if not req:
+            return None
+        self.pipeline.db.kv_set("value_hunt_request", None)
+        chat = (req or {}).get("chat_id")
+        vh = getattr(self.pipeline, "valuehunt", None)
+        if not chat or vh is None:
+            return None
+        try:
+            self.bot.send(vh.digest_text(), parse_mode=None, chat_id=chat)
+        except Exception:
+            self.log.exception("Envoi de la chasse impossible")
+            return None
+        return {"chasse": "livree", "chat_id": chat}

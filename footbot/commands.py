@@ -26,6 +26,7 @@ HELP = """FootBot — commandes (bot 100% autonome, Telegram = telecommande)
 /match <equipe ou id> — analyse detaillee d'un match
 /stats — volumetrie DB + top Elo interne
 /value — radar des values du moment (conscience + agents)
+/chasse — chasse MANUELLE : cycle complet forcé + top values envoyées ici
 /agents — credibilite des agents + lecons de la conscience
 /health — sante des sources (ok/erreurs)
 /config — parametres actifs (token masque)
@@ -101,6 +102,7 @@ class Commands:
         if not self._allowed(chat_id):
             self.log.warning("Commande refusee : chat non autorise (%s)", chat_id)
             return False
+        self._chat_id = chat_id   # pour les commandes qui repondent plus tard (/chasse)
         parts = text.split(maxsplit=1)
         cmd = parts[0].split("@")[0].lower()
         arg = (parts[1] if len(parts) > 1 else "").strip()
@@ -113,6 +115,7 @@ class Commands:
             "/config": self.cmd_config, "/once": self.cmd_once,
             "/corriger": self.cmd_corriger,
             "/value": self.cmd_value, "/agents": self.cmd_agents,
+            "/chasse": self.cmd_chasse,
         }.get(cmd)
         if handler is None:
             reply = f"Commande inconnue : {cmd}\n\n{HELP}"
@@ -426,6 +429,21 @@ class Commands:
                 lines.append(f"• {rule} : rejets {rej - rejw}/{rej} justifies, "
                              f"soutiens {sup - supw}/{sup}")
         return self._cap("\n".join(lines))
+
+    def cmd_chasse(self, arg: str = "") -> str:
+        """Chasse MANUELLE aux values fortes : force un cycle complet (decouverte,
+        collecte, analyse, examen par les agents + conscience) puis envoie le
+        top des values du moment dans CE chat. Fonctionne aussi quand le PC est
+        eteint : le prochain passage GitHub Actions executera la demande."""
+        chat = getattr(self, "_chat_id", None) or self.cfg.get("telegram.chat_id")
+        self.db.kv_set("force_cycle", datetime.now(timezone.utc).isoformat())
+        self.db.kv_set("value_hunt_request", {"chat_id": chat})
+        return ("🏹 Chasse aux values lancée !\n\n"
+                "• Cycle complet forcé : découverte + cotes fraîches + analyse + "
+                "vérification par les agents et la conscience\n"
+                "• Le top des values du moment arrive ICI juste après\n"
+                "• Si le PC est éteint, ce sera le prochain passage GitHub "
+                "Actions (≤ 2 h) qui exécutera la chasse")
 
     def cmd_health(self, arg: str = "") -> str:
         h = self.db.health()
