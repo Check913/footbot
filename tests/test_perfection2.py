@@ -199,6 +199,10 @@ def test_xg_zero_is_not_missing():
     assert abs(gf - 0.70) < 1e-9 and abs(ga - 0.35) < 1e-9
     assert _to_xg("0") == 0.0 and _to_xg("1.8") == 1.8
     assert _to_xg("") is None and _to_xg("abc") is None
+    # compteurs : 0 est une mesure (un score 0 doit resoudre le resultat)
+    from footbot.sources.fdata import _to_count
+    assert _to_count("0") == 0.0 and _to_count("3") == 3.0
+    assert _to_count("") is None and _to_count("-1") is None
 
 
 # ---------------- fdata : AH cloture lu et etiquete ----------------
@@ -249,6 +253,56 @@ def test_fdata_discovery_respects_divisions(tmp_path):
     ad2 = FdataSource(_Cfg({"sources": {"fdata": {"divisions": []}}}),
                       _F(), db, logging.getLogger("t"))
     assert len(ad2.fetch_day_matches(today)) == 3
+
+
+# ---------------- fdata : les cotes de cloture sont persistees pour le CLV ----------------
+def test_fdata_result_persists_closing_odds_and_clv(tmp_path):
+    from datetime import date as _date
+    from footbot.sources.fdata import FdataSource
+
+    d = _date(2026, 12, 21)
+    csv_text = (
+        "Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,"
+        "B365H,B365D,B365A,B365CH,B365CD,B365CA,"
+        "B365AHH,B365AHA,AHh,AHCh,B365CAHH,B365CAHA\n"
+        f"E0,{d.strftime('%d/%m/%Y')},20:00,Arsenal,Everton,2,0,"
+        "1.85,3.50,4.20,1.80,3.60,4.50,"
+        "1.95,1.90,-0.75,-0.75,2.03,1.88\n")
+
+    class _F:
+        def get(self, url, kind=None, respect_robots=False):
+            return SimpleNamespace(status=200, text=csv_text)
+
+    db = DB(str(tmp_path / "fdclv2.sqlite3"))
+    ad = FdataSource(_Cfg({"sources": {"fdata": {"divisions": ["E0"]}}}),
+                     _F(), db, logging.getLogger("t"))
+    m = Match(match_id="fd:E0#2026-12-21#arsenal#everton", source="fdata",
+              kickoff_utc=datetime(d.year, d.month, d.day, 20, 0, tzinfo=timezone.utc),
+              home="Arsenal", away="Everton", home_norm="arsenal",
+              away_norm="everton", league="E0", league_label="Premier League",
+              referee=None, status="scheduled", alt_ids={})
+    res = ad.fetch_result(m)
+    assert res == {"home_goals": 2.0, "away_goals": 0.0}
+    rows = db.query("SELECT market_key, line, outcome, bookmaker, decimal_odds "
+                    "FROM quotes WHERE match_id=?", (m.match_id,))
+    assert rows, "les cotes de cloture doivent etre persistees"
+    assert all(("(cloture)" in r["bookmaker"]) or ("(closing)" in r["bookmaker"])
+               for r in rows)
+    cl = {(r["market_key"], r["line"], r["outcome"]): r["decimal_odds"] for r in rows}
+    assert cl[("1X2", None, "HOME")] == 1.80
+    assert cl[("AH", -0.75, "HOME")] == 2.03
+    # les colonnes d'ouverture du CSV de saison n'ecrasent pas les cotes live
+    assert not any(r["bookmaker"] == "B365" for r in rows)
+
+    # CLV : reco prise a 1.90 sur 1X2 HOME -> cloture 1.80 -> +5.6%
+    _insert_rec(db, m.match_id, outcome="HOME", odds=1.90, market="1X2", line=None)
+    pipe = Pipeline(_Cfg({"timezone": "UTC", "agents": {"enabled": False}}),
+                    db, logging.getLogger("t"), _Router())
+    assert pipe._record_clv(m.match_id) == 1
+    row = db.query("SELECT closing_odds, clv FROM recommendations WHERE match_id=?",
+                   (m.match_id,))[0]
+    assert abs(row["closing_odds"] - 1.80) < 1e-9
+    assert abs(row["clv"] - (1.90 / 1.80 - 1.0)) < 1e-9
 
 
 # ---------------- Elo : K adaptatif ----------------

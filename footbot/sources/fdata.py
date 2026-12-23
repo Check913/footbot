@@ -34,9 +34,11 @@ def _to_float(x) -> Optional[float]:
         return None
 
 
-def _to_xg(x) -> Optional[float]:
-    """xG : 0.0 est une MESURE valide (match sans occasion) ; None = absent.
-    _to_float (v > 0) transformait tout xG nul en donnee manquante."""
+def _to_count(x) -> Optional[float]:
+    """Compteur (buts, tirs, corners, cartons, xG) : 0.0 est une MESURE valide ;
+    None = donnee absente. _to_float (v > 0) transformait tout zero en donnee
+    manquante — un match 0-0, 1-0 ne resolvait JAMAIS le resultat fdata, et un
+    xG nul etait efface."""
     try:
         v = float(str(x).strip())
     except Exception:
@@ -44,6 +46,11 @@ def _to_xg(x) -> Optional[float]:
     if v != v or v in (float("inf"), float("-inf")) or v < 0:
         return None
     return v
+
+
+def _to_xg(x) -> Optional[float]:
+    """Alias historique de _to_count pour les colonnes xG (HxG/AxG)."""
+    return _to_count(x)
 
 
 def _to_ah_line(x) -> Optional[float]:
@@ -284,28 +291,28 @@ class FdataSource(SourceAdapter):
             d = parse_fdata_date(row.get("Date", ""))
             if not d:
                 continue
-            hg, ag = _to_float(row.get("FTHG")) or 0.0, _to_float(row.get("FTAG")) or 0.0
+            hg, ag = _to_count(row.get("FTHG")) or 0.0, _to_count(row.get("FTAG")) or 0.0
             hn, an = norm_team(row["HomeTeam"]), norm_team(row["AwayTeam"])
             ref = (row.get("Referee") or "").strip() or None
             hs = MatchStats(
                 date=d.isoformat(), league=div, opponent_norm=an, is_home=True,
                 goals_for=hg, goals_against=ag,
                 xg_for=_to_xg(row.get("HxG")), xg_against=_to_xg(row.get("AxG")),
-                shots_for=_to_float(row.get("HS")), shots_against=_to_float(row.get("AS")),
-                sot_for=_to_float(row.get("HST")), sot_against=_to_float(row.get("AST")),
-                corners_for=_to_float(row.get("HC")), corners_against=_to_float(row.get("AC")),
-                yellows=_to_float(row.get("HY")), opp_yellows=_to_float(row.get("AY")),
-                reds=_to_float(row.get("HR")), opp_reds=_to_float(row.get("AR")),
+                shots_for=_to_count(row.get("HS")), shots_against=_to_count(row.get("AS")),
+                sot_for=_to_count(row.get("HST")), sot_against=_to_count(row.get("AST")),
+                corners_for=_to_count(row.get("HC")), corners_against=_to_count(row.get("AC")),
+                yellows=_to_count(row.get("HY")), opp_yellows=_to_count(row.get("AY")),
+                reds=_to_count(row.get("HR")), opp_reds=_to_count(row.get("AR")),
                 referee=ref)
             as_ = MatchStats(
                 date=d.isoformat(), league=div, opponent_norm=hn, is_home=False,
                 goals_for=ag, goals_against=hg,
                 xg_for=_to_xg(row.get("AxG")), xg_against=_to_xg(row.get("HxG")),
-                shots_for=_to_float(row.get("AS")), shots_against=_to_float(row.get("HS")),
-                sot_for=_to_float(row.get("AST")), sot_against=_to_float(row.get("HST")),
-                corners_for=_to_float(row.get("AC")), corners_against=_to_float(row.get("HC")),
-                yellows=_to_float(row.get("AY")), opp_yellows=_to_float(row.get("HY")),
-                reds=_to_float(row.get("AR")), opp_reds=_to_float(row.get("HR")),
+                shots_for=_to_count(row.get("AS")), shots_against=_to_count(row.get("HS")),
+                sot_for=_to_count(row.get("AST")), sot_against=_to_count(row.get("HST")),
+                corners_for=_to_count(row.get("AC")), corners_against=_to_count(row.get("HC")),
+                yellows=_to_count(row.get("AY")), opp_yellows=_to_count(row.get("HY")),
+                reds=_to_count(row.get("AR")), opp_reds=_to_count(row.get("HR")),
                 referee=ref)
             by_team.setdefault(hn, []).append(hs)
             by_team.setdefault(an, []).append(as_)
@@ -326,10 +333,27 @@ class FdataSource(SourceAdapter):
         return self.db.referee("fdata", referee)
 
     # ---------- resultats (calibration) ----------
+    def _save_closing_quotes(self, match_id: str, row: Dict[str, str]) -> int:
+        """Persiste les cotes de CLOTURE du CSV de saison (colonnes *CH, *CAH,
+        *C>2.5... absentes de fixtures.csv). Sans elles, le CLV (cote prise vs
+        cote de cloture) n'aurait jamais de reference en production.
+        Seules les lignes suffixees (cloture)/(closing) sont retenues : les
+        colonnes d'ouverture du CSV de saison ne doivent pas ecraser les cotes
+        live du meme bookmaker."""
+        try:
+            qs = [q for q in self.quotes_from_row(match_id, row)
+                  if "(cloture)" in (q.bookmaker or "")
+                  or "(closing)" in (q.bookmaker or "")]
+            if not qs:
+                return 0
+            return self.db.save_quotes(qs)
+        except Exception as e:
+            self.log.debug("cotes cloture %s : %r", match_id, e)
+            return 0
+
     def fetch_result(self, match) -> Optional[dict]:
         if not match.kickoff_utc:
             return None
-        d = match.kickoff_utc.date() + timedelta(days=1)
         div = match.league if match.source == "fdata" or match.league in ("E0", "E1", "D1", "I1", "SP1", "F1") else None
         if not div:
             return None
@@ -337,14 +361,17 @@ class FdataSource(SourceAdapter):
             f"{BASE}/mmz4281/{season_code(match.kickoff_utc.date())}/{div}.csv",
             kind="fdata_season", respect_robots=False)
         if res is None:
-            return []
+            return None
         hn, an = match.home_norm, match.away_norm
         for row in self._rows(res.text):
             rdate = parse_fdata_date(row.get("Date", ""))
             if not rdate or rdate != match.kickoff_utc.date():
                 continue
             if norm_team(row["HomeTeam"]) == hn and norm_team(row["AwayTeam"]) == an:
-                hg, ag = _to_float(row.get("FTHG")), _to_float(row.get("FTAG"))
+                hg, ag = _to_count(row.get("FTHG")), _to_count(row.get("FTAG"))
                 if hg is not None and ag is not None:
+                    # cotes de cloture : reference du CLV (avant le calcul,
+                    # results_update appelle _record_clv juste apres le resultat)
+                    self._save_closing_quotes(match.match_id, row)
                     return {"home_goals": hg, "away_goals": ag}
         return None
