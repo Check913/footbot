@@ -855,6 +855,10 @@ class Pipeline:
                         stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
                     except Exception as e:
                         self.log.debug("calibration %s : %r", m.match_id, e)
+                    try:
+                        stats["clv"] = (stats.get("clv", 0) or 0) + self._record_clv(m.match_id)
+                    except Exception as e:
+                        self.log.debug("clv %s : %r", m.match_id, e)
                     if self.team is not None:
                         try:
                             stats["learned"] = (stats.get("learned", 0) or 0) + \
@@ -908,6 +912,11 @@ class Pipeline:
                 stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
             except Exception as e:
                 self.log.debug("calibration %s : %r", m.match_id, e)
+            # --- CLV : cote prise vs cote de cloture (qualite de la prise) ---
+            try:
+                stats["clv"] = (stats.get("clv", 0) or 0) + self._record_clv(m.match_id)
+            except Exception as e:
+                self.log.debug("clv %s : %r", m.match_id, e)
             if self.team is not None:
                 try:
                     stats["learned"] = (stats.get("learned", 0) or 0) + \
@@ -950,7 +959,61 @@ class Pipeline:
                 hit = _hit_of(r["market_key"], r["line"], outcome, hg, ag)
                 if hit is None:
                     continue
-                calib.record(p, hit)
+                calib.record(p, hit, r["market_key"])
+                n += 1
+            except Exception:
+                continue
+        return n
+
+    def _record_clv(self, match_id: str) -> int:
+        """CLV (Closing Line Value) : cote prise vs cote de cloture.
+
+        Les cotes de cloture football-data sont stockees avec un bookmaker
+        suffixe '(cloture)' / '(closing)'. On retient la meilleure cote de
+        cloture disponible pour la meme selection (mesure conservatrice) ;
+        CLV = cote_prise / cloture - 1 (> 0 : on a battu le marche final).
+        """
+        recs = self.db.query(
+            "SELECT market_key, line, odds, payload FROM recommendations "
+            "WHERE match_id=?", (match_id,))
+        n = 0
+        for r in recs:
+            try:
+                outcome = ""
+                try:
+                    outcome = str((json.loads(r["payload"] or "{}")).get("outcome") or "")
+                except Exception:
+                    outcome = ""
+                if not outcome:
+                    continue
+                taken = float(r["odds"] or 0)
+                if taken <= 1.001:
+                    continue
+                closing = self.db.query(
+                    "SELECT line, decimal_odds FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? "
+                    "AND (lower(bookmaker) LIKE '%cloture%' "
+                    "     OR lower(bookmaker) LIKE '%closing%')",
+                    (match_id, r["market_key"], outcome))
+                best_close = None
+                for c in closing:
+                    try:
+                        if r["line"] is None:
+                            if c["line"] is not None:
+                                continue
+                        else:
+                            if c["line"] is None or \
+                                    abs(float(c["line"]) - float(r["line"])) > 1e-6:
+                                continue
+                        o = float(c["decimal_odds"] or 0)
+                    except Exception:
+                        continue
+                    if o > 1.001 and (best_close is None or o > best_close):
+                        best_close = o
+                if best_close is None:
+                    continue
+                self.db.set_clv(match_id, r["market_key"], best_close,
+                                taken / best_close - 1.0)
                 n += 1
             except Exception:
                 continue

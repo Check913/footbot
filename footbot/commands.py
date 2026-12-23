@@ -393,6 +393,13 @@ class Commands:
         if pairs:
             lines += ["", "Top Elo interne :",
                       ", ".join(f"{t} {v:.0f}" for t, v in pairs)]
+        try:
+            clv = self.db.clv_stats()
+        except Exception:
+            clv = None
+        if clv and clv.get("n"):
+            lines += ["", f"CLV moyen : {clv['avg']:+.1%} sur {clv['n']} paris "
+                          f"(cloture battue {clv['beat']}/{clv['n']})"]
         return self._cap("\n".join(lines))
 
     def cmd_value(self, arg: str = "") -> str:

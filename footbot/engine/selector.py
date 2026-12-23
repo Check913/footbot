@@ -177,8 +177,12 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
             continue
         if calibrator is not None:
             # calibration bayesienne : p rejoint la frequence reelle observee
-            # historiquement dans ce bucket (le bot n'insiste JAMAIS sur ses biais)
-            p = calibrator.adjust(p)
+            # historiquement dans ce bucket (le bot n'insiste JAMAIS sur ses biais).
+            # Par marché quand l'echantillon le permet, repli global sinon.
+            try:
+                p = calibrator.adjust(p, mkey)
+            except TypeError:
+                p = calibrator.adjust(p)
         notes = ""
         if market_anchor and anchor_weight > 0:
             # ancrage marché : le modele est ramene vers la proba fair du
