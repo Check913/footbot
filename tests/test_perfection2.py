@@ -224,6 +224,33 @@ def test_fdata_ah_closing_read_and_labeled():
     assert ("AH", -0.75, "HOME") not in cons
 
 
+# ---------------- fdata : la decouverte respecte les divisions configurees ----------------
+def test_fdata_discovery_respects_divisions(tmp_path):
+    from datetime import date as _date
+    from footbot.sources.fdata import FdataSource
+    today = _date.today()
+    dmy = today.strftime("%d/%m/%Y")
+    csv_text = (
+        "Div,Date,Time,HomeTeam,AwayTeam\n"
+        f"E0,{dmy},20:00,Arsenal,Everton\n"
+        f"SC1,{dmy},19:45,Ayr,Morton\n"
+        f"G1,{dmy},18:00,Olympiakos,AEK\n")
+
+    class _F:
+        def get(self, url, kind=None, respect_robots=False):
+            return SimpleNamespace(status=200, text=csv_text)
+
+    db = DB(str(tmp_path / "fddiv.sqlite3"))
+    ad = FdataSource(_Cfg({"sources": {"fdata": {"divisions": ["E0"]}}}),
+                     _F(), db, logging.getLogger("t"))
+    out = ad.fetch_day_matches(today)
+    assert [m.home_norm for m in out] == ["arsenal"]
+    # liste vide = aucune restriction : toutes les lignes du jour
+    ad2 = FdataSource(_Cfg({"sources": {"fdata": {"divisions": []}}}),
+                      _F(), db, logging.getLogger("t"))
+    assert len(ad2.fetch_day_matches(today)) == 3
+
+
 # ---------------- Elo : K adaptatif ----------------
 def test_elo_adaptive_k_new_teams(tmp_path):
     assert _adapt_k(0) == 1.5 and _adapt_k(20) == 1.0

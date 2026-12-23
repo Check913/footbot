@@ -121,14 +121,26 @@ class FdataSource(SourceAdapter):
         return rows
 
     # ---------- decouverte ----------
+    def _divisions(self) -> set:
+        """Divisions autorisees par la config (codes fdata : E0, SP1, ...).
+        Liste vide = aucune restriction."""
+        divs = self.cfg.get("sources.fdata.divisions", ["E0", "SP1"]) or []
+        return {str(x).strip().upper() for x in divs if str(x).strip()}
+
     def fetch_day_matches(self, d: date) -> List[Match]:
         res = self.fetch.get(f"{BASE}/fixtures.csv", kind="fdata_fixtures", respect_robots=False)
         if res is None or res.status != 200:
             self._fail("fixtures.csv indisponible")
             return []
         self._ok()
+        allowed = self._divisions()
         out = []
         for row in self._rows(res.text):
+            # fixtures.csv contient TOUTES les divisions anglaises/écossaises/grecques...
+            # sans ce filtre, la decouverte ramenait des matchs de ligues non
+            # configurees (aucun historique -> skipped_no_model, budget gaspille).
+            if allowed and (row.get("Div") or "").strip().upper() not in allowed:
+                continue
             rdate = parse_fdata_date(row.get("Date", ""))
             if rdate != d:
                 continue
@@ -243,7 +255,7 @@ class FdataSource(SourceAdapter):
     def ensure_history(self, log_progress: bool = True) -> bool:
         """Telecharge/parse les CSV de saison (cache 24h) et remplit team_stats + referee_stats.
         Retourne True si au moins une division a ete chargee."""
-        divisions = self.cfg.get("sources.fdata.divisions", ["E0", "SP1"])
+        divisions = sorted(self._divisions()) or ["E0", "SP1"]
         seasons = list(self.cfg.get("sources.fdata.history_seasons", []) or [])
         cur = season_code()
         if cur not in seasons:
