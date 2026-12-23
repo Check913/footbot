@@ -186,6 +186,44 @@ def test_market_agent_no_steam_when_consensus_stable(tmp_path):
     assert not any(f.kind == "steam" for f in out)
 
 
+# ---------------- xG = 0.0 est une mesure ----------------
+def test_xg_zero_is_not_missing():
+    from footbot.engine.strength import _blend
+    from footbot.pipeline import _blend_goals
+    from footbot.sources.fdata import _to_xg
+    # xg=0 : blend = (1-0.65)*2 = 0.70 (et non 2.0 comme si xG etait absent)
+    assert abs(_blend(0.0, 2.0, 0.65) - 0.70) < 1e-9
+    s = MatchStats(date="2026-11-01", league="TST", opponent_norm="x", is_home=True,
+                   goals_for=2.0, goals_against=1.0, xg_for=0.0, xg_against=0.0)
+    gf, ga = _blend_goals(s, 0.65)
+    assert abs(gf - 0.70) < 1e-9 and abs(ga - 0.35) < 1e-9
+    assert _to_xg("0") == 0.0 and _to_xg("1.8") == 1.8
+    assert _to_xg("") is None and _to_xg("abc") is None
+
+
+# ---------------- fdata : AH cloture lu et etiquete ----------------
+def test_fdata_ah_closing_read_and_labeled():
+    from footbot.engine.market import consensus_from_quotes
+    from footbot.sources.fdata import FdataSource
+    row = {"Div": "E0", "HomeTeam": "A", "AwayTeam": "B",
+           "AHh": "-0.5", "AHCh": "-0.75",
+           "B365AHH": "1.95", "B365AHA": "1.90",
+           "B365CAHH": "2.02", "B365CAHA": "1.88"}
+    qs = FdataSource.quotes_from_row("fd:x", row)
+    ah = {(q.line, q.outcome, q.bookmaker): q.decimal_odds
+          for q in qs if q.market_key == "AH"}
+    assert ah[(-0.5, "HOME", "B365")] == 1.95
+    assert ah[(0.5, "AWAY", "B365")] == 1.90
+    assert ah[(-0.75, "HOME", "B365(cloture)")] == 2.02
+    assert ah[(0.75, "AWAY", "B365(cloture)")] == 1.88
+    # le consensus live ignore les cotes de cloture
+    cons = consensus_from_quotes([
+        {"market_key": q.market_key, "line": q.line, "outcome": q.outcome,
+         "decimal_odds": q.decimal_odds, "bookmaker": q.bookmaker} for q in qs])
+    assert ("AH", -0.5, "HOME") in cons
+    assert ("AH", -0.75, "HOME") not in cons
+
+
 # ---------------- Elo : K adaptatif ----------------
 def test_elo_adaptive_k_new_teams(tmp_path):
     assert _adapt_k(0) == 1.5 and _adapt_k(20) == 1.0

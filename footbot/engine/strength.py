@@ -36,7 +36,9 @@ class TeamProfile:
 
 
 def _blend(xg, goals, xg_weight: float) -> float:
-    if xg is not None and xg > 0:
+    # xG = 0.0 est une MESURE (match sans occasion), pas une donnee absente :
+    # seul None signifie "xG inconnu" (l'ancien test xg > 0 l'effacait).
+    if xg is not None:
         return xg_weight * xg + (1 - xg_weight) * goals
     return goals
 

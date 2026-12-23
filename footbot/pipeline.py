@@ -57,8 +57,11 @@ def local_date(dt: Optional[datetime], tz: ZoneInfo) -> Optional[date]:
 
 
 def _blend_goals(s: MatchStats, xg_weight: float) -> Tuple[float, float]:
-    g = (xg_weight * s.xg_for + (1 - xg_weight) * s.goals_for) if s.xg_for else s.goals_for
-    ga = (xg_weight * s.xg_against + (1 - xg_weight) * s.goals_against) if s.xg_against else s.goals_against
+    # xG = 0.0 est une mesure valide (None = inconnu) : ne pas l'effacer.
+    g = (xg_weight * s.xg_for + (1 - xg_weight) * s.goals_for) \
+        if s.xg_for is not None else s.goals_for
+    ga = (xg_weight * s.xg_against + (1 - xg_weight) * s.goals_against) \
+        if s.xg_against is not None else s.goals_against
     return max(0.0, g), max(0.0, ga)
 
 

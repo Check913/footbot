@@ -34,6 +34,18 @@ def _to_float(x) -> Optional[float]:
         return None
 
 
+def _to_xg(x) -> Optional[float]:
+    """xG : 0.0 est une MESURE valide (match sans occasion) ; None = absent.
+    _to_float (v > 0) transformait tout xG nul en donnee manquante."""
+    try:
+        v = float(str(x).strip())
+    except Exception:
+        return None
+    if v != v or v in (float("inf"), float("-inf")) or v < 0:
+        return None
+    return v
+
+
 def _to_ah_line(x) -> Optional[float]:
     """Ligne de handicap asiatique : peut être négative (domicile favori, ex.
     AHh=-0.5) ou nulle (match équilibré). _to_float la rejetait (v > 0), ce qui
@@ -180,28 +192,36 @@ class FdataSource(SourceAdapter):
                     quotes.append(Quote(match_id, "TOTAL", 2.5, "UNDER", odds,
                                         f"{book}{' (closing)' if h[:-4].endswith('C') else ''}",
                                         source, fetched_at=now))
-        # Handicap asiatique : ligne AHh (+AHCh cloture) et cotes *AHH/*AHA
-        for line_col, oc in (("AHh", "open"), ("AHCh", "closing")):
+        # Handicap asiatique : ligne AHh (ouverture) et AHCh (cloture), cotes
+        # *AHH/*AHA (ouverture) et *CAHH/*CAHA (cloture). Les DEUX passes sont
+        # lues : la cloture porte le suffixe (cloture) -> exclue du consensus
+        # live (engine.market._is_ignored_book) mais exploitee par le CLV.
+        # (L'ancien `break` apres AHh rendait AHCh et les cotes de cloture
+        #  inaccessibles, et melangeait cloture et ouverture sous le meme book.)
+        for line_col, closing in (("AHh", False), ("AHCh", True)):
             line = _to_ah_line(row.get(line_col, ""))
             if line is None:
                 continue
             for h in hdrs:
-                if h and (h.endswith("AHH") or h.endswith("AHA")):
-                    pre = h[:-3]
-                    if pre.endswith("C"):
-                        pre = pre[:-1]
-                    if pre not in _HDA_BOOKS:
-                        continue
-                    odds = _to_float(row.get(h))
-                    if not odds:
-                        continue
-                    if h.endswith("AHH"):
-                        quotes.append(Quote(match_id, "AH", line, "HOME", odds, pre, source,
-                                            fetched_at=now))
-                    else:
-                        quotes.append(Quote(match_id, "AH", -line, "AWAY", odds, pre, source,
-                                            fetched_at=now))
-            break  # ligne ouverte OU cloture suffit
+                if not h or not (h.endswith("AHH") or h.endswith("AHA")):
+                    continue
+                pre = h[:-3]
+                col_closing = pre.endswith("C")
+                if col_closing != closing:
+                    continue
+                book = pre[:-1] if col_closing else pre
+                if book not in _HDA_BOOKS:
+                    continue
+                odds = _to_float(row.get(h))
+                if not odds:
+                    continue
+                label = f"{book}(cloture)" if closing else book
+                if h.endswith("AHH"):
+                    quotes.append(Quote(match_id, "AH", line, "HOME", odds, label, source,
+                                        fetched_at=now))
+                else:
+                    quotes.append(Quote(match_id, "AH", -line, "AWAY", odds, label, source,
+                                        fetched_at=now))
         return quotes
 
     def fetch_odds(self, match) -> List[Quote]:
@@ -258,7 +278,7 @@ class FdataSource(SourceAdapter):
             hs = MatchStats(
                 date=d.isoformat(), league=div, opponent_norm=an, is_home=True,
                 goals_for=hg, goals_against=ag,
-                xg_for=_to_float(row.get("HxG")), xg_against=_to_float(row.get("AxG")),
+                xg_for=_to_xg(row.get("HxG")), xg_against=_to_xg(row.get("AxG")),
                 shots_for=_to_float(row.get("HS")), shots_against=_to_float(row.get("AS")),
                 sot_for=_to_float(row.get("HST")), sot_against=_to_float(row.get("AST")),
                 corners_for=_to_float(row.get("HC")), corners_against=_to_float(row.get("AC")),
@@ -268,7 +288,7 @@ class FdataSource(SourceAdapter):
             as_ = MatchStats(
                 date=d.isoformat(), league=div, opponent_norm=hn, is_home=False,
                 goals_for=ag, goals_against=hg,
-                xg_for=_to_float(row.get("AxG")), xg_against=_to_float(row.get("HxG")),
+                xg_for=_to_xg(row.get("AxG")), xg_against=_to_xg(row.get("HxG")),
                 shots_for=_to_float(row.get("AS")), shots_against=_to_float(row.get("HS")),
                 sot_for=_to_float(row.get("AST")), sot_against=_to_float(row.get("HST")),
                 corners_for=_to_float(row.get("AC")), corners_against=_to_float(row.get("HC")),
