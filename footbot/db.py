@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS sent_messages (
   PRIMARY KEY (match_id, market_key)
 );
 CREATE TABLE IF NOT EXISTS outcomes (
-  match_id TEXT PRIMARY KEY, home_goals REAL, away_goals REAL, recorded_at TEXT
+  match_id TEXT PRIMARY KEY, home_goals REAL, away_goals REAL, recorded_at TEXT,
+  stats TEXT
 );
 CREATE TABLE IF NOT EXISTS source_health (
   source TEXT PRIMARY KEY, ok INTEGER, err INTEGER, last_ok TEXT, last_err TEXT,
@@ -121,6 +122,9 @@ class DB:
             self._conn.execute("ALTER TABLE recommendations ADD COLUMN closing_odds REAL")
         if "clv" not in cols:
             self._conn.execute("ALTER TABLE recommendations ADD COLUMN clv REAL")
+        ocols = {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}
+        if "stats" not in ocols:
+            self._conn.execute("ALTER TABLE outcomes ADD COLUMN stats TEXT")
 
     # ---------- generiques ----------
     def exec(self, sql: str, params: Tuple = ()) -> None:
@@ -319,9 +323,27 @@ class DB:
         self.exec("INSERT OR REPLACE INTO sent_messages VALUES (?,?,?,?)",
                   (match_id, market_key, str(message_id), _now_iso()))
 
-    def save_outcome(self, match_id: str, hg: float, ag: float) -> None:
-        self.exec("INSERT OR REPLACE INTO outcomes VALUES (?,?,?,?)",
-                  (match_id, hg, ag, _now_iso()))
+    def save_outcome(self, match_id: str, hg: float, ag: float,
+                     stats: Optional[dict] = None) -> None:
+        """Enregistre le resultat. `stats` : compteurs secondaires optionnels
+        (corners_home/away, yellows_home/away, shots_home/away, sot_home/away)
+        qui permettent de regler CORNERS / CARDS_Y / SHOTS / SHOTS_OT."""
+        st = json.dumps(stats, ensure_ascii=False, sort_keys=True) if stats else None
+        self.exec(
+            "INSERT OR REPLACE INTO outcomes (match_id, home_goals, away_goals, "
+            "recorded_at, stats) VALUES (?,?,?,?,?)",
+            (match_id, hg, ag, _now_iso(), st))
+
+    def outcome_stats(self, match_id: str) -> Optional[dict]:
+        """Compteurs secondaires persistes pour ce match (dict) ou None."""
+        rows = self.query("SELECT stats FROM outcomes WHERE match_id=?", (match_id,))
+        if not rows or not rows[0]["stats"]:
+            return None
+        try:
+            d = json.loads(rows[0]["stats"])
+        except Exception:
+            return None
+        return d if isinstance(d, dict) and d else None
 
     # ---------- corrections manuelles (bouton Telegram / /corriger) ----------
     def set_result_override(self, match_id: str, hg: float, ag: float,

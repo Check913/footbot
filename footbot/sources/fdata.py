@@ -373,5 +373,15 @@ class FdataSource(SourceAdapter):
                     # cotes de cloture : reference du CLV (avant le calcul,
                     # results_update appelle _record_clv juste apres le resultat)
                     self._save_closing_quotes(match.match_id, row)
-                    return {"home_goals": hg, "away_goals": ag}
+                    out = {"home_goals": hg, "away_goals": ag}
+                    # compteurs secondaires du CSV : reglent CORNERS / CARDS_Y /
+                    # SHOTS / SHOTS_OT ; une colonne absente n'est pas inventee
+                    for key, col in (("corners_home", "HC"), ("corners_away", "AC"),
+                                     ("yellows_home", "HY"), ("yellows_away", "AY"),
+                                     ("shots_home", "HS"), ("shots_away", "AS"),
+                                     ("sot_home", "HST"), ("sot_away", "AST")):
+                        v = _to_count(row.get(col))
+                        if v is not None:
+                            out[key] = v
+                    return out
         return None

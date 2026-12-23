@@ -149,13 +149,17 @@ def _external_sup(ext_elos: Dict[str, Dict], home_norm: str, away_norm: str,
         return None
 
 
-def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float):
+def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float,
+            stats: Optional[dict] = None):
     """Resolution d'un pari : 1.0 gagne / 0.5 push / 0.0 perdu.
-    Retourne None si le marche n'est pas resolvable avec les buts (corners...).
+    Retourne None si le marche n'est pas resolvable avec les donnees disponibles.
     Lignes en quarts (x.25/x.75) : settlement en deux demi-mises
-    (ligne-0.25 / ligne+0.25) pour TOTAL, TEAM_TOTAL et AH.
+    (ligne-0.25 / ligne+0.25) pour TOTAL, TEAM_TOTAL, AH et marches secondaires.
     AH : la ligne portée par la cote est le handicap de l'équipe pariée
-    (convention des sources : fdata AWAY = -AHh, ESPN sign=-1)."""
+    (convention des sources : fdata AWAY = -AHh, ESPN sign=-1).
+    Marches secondaires (CORNERS, CARDS_Y, SHOTS, SHOTS_OT) : resolus seulement
+    si `stats` fournit les deux compteurs du marche (ex. corners_home/away) ;
+    sans compteurs, retourne None (le marche reste non evalue, jamais invente)."""
     def _quarter(c: float) -> bool:
         return abs(round(c * 4) - c * 4) < 1e-9 and round(c * 4) % 2 == 1
 
@@ -197,7 +201,53 @@ def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float):
         if _quarter(c):
             return (comp(c - 0.25, outcome) + comp(c + 0.25, outcome)) / 2.0
         return comp(c, outcome)
-    return None  # corners / cartons / tirs : resolution avec d'autres donnees
+    if market_key in ("CORNERS", "CARDS_Y", "SHOTS", "SHOTS_OT") and line is not None:
+        if not isinstance(stats, dict):
+            return None  # pas de compteurs secondaires : non reglable
+        pair = _SECONDARY_STATS[market_key]
+        h, a = stats.get(pair[0]), stats.get(pair[1])
+        if h is None or a is None or outcome not in ("OVER", "UNDER"):
+            return None
+        try:
+            value = float(h) + float(a)
+            c = float(line)
+        except (TypeError, ValueError):
+            return None
+        over = outcome == "OVER"
+        if _quarter(c):
+            return (_over_hit(value, c - 0.25, over) + _over_hit(value, c + 0.25, over)) / 2.0
+        return _over_hit(value, c, over)
+    return None  # marche inconnu ou non reglable
+
+
+# Compteurs secondaires (corners, cartons jaunes, tirs, tirs cadres) que
+# certaines sources (football-data) fournissent avec le resultat : ils
+# permettent de regler CORNERS / CARDS_Y / SHOTS / SHOTS_OT.
+_SECONDARY_STATS = {
+    "CORNERS": ("corners_home", "corners_away"),
+    "CARDS_Y": ("yellows_home", "yellows_away"),
+    "SHOTS": ("shots_home", "shots_away"),
+    "SHOTS_OT": ("sot_home", "sot_away"),
+}
+_STAT_KEYS = ("corners_home", "corners_away", "yellows_home", "yellows_away",
+              "shots_home", "shots_away", "sot_home", "sot_away")
+
+
+def _result_stats(res) -> Optional[dict]:
+    """Extrait les compteurs secondaires d'un dict resultat de source.
+    Ne recopie que les cles presentes et numeriques ; None si rien d'exploitable."""
+    if not isinstance(res, dict):
+        return None
+    out = {}
+    for k in _STAT_KEYS:
+        v = res.get(k)
+        if v is None:
+            continue
+        try:
+            out[k] = float(v)
+        except (TypeError, ValueError):
+            continue
+    return out or None
 
 
 class Pipeline:
@@ -848,14 +898,23 @@ class Pipeline:
                 except Exception:
                     ov = None
                 else:
-                    self.db.save_outcome(m.match_id, hg, ag)
+                    # une correction manuelle fixe le score mais ne doit pas
+                    # effacer des compteurs secondaires deja enregistres
+                    st_ov = None
+                    if hasattr(self.db, "outcome_stats"):
+                        try:
+                            st_ov = self.db.outcome_stats(m.match_id)
+                        except Exception:
+                            st_ov = None
+                    self.db.save_outcome(m.match_id, hg, ag, stats=st_ov)
                     self.db.exec("UPDATE matches SET status='finished' WHERE match_id=?",
                                  (m.match_id,))
                     stats["recorded"] += 1
                     self.log.info("Resultat %s : %g-%g (corrigé manuellement)",
                                   m.label(), hg, ag)
                     try:
-                        stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
+                        stats["calibrated"] += self._record_calibration(
+                            m.match_id, hg, ag, stats=st_ov)
                     except Exception as e:
                         self.log.debug("calibration %s : %r", m.match_id, e)
                     try:
@@ -865,7 +924,7 @@ class Pipeline:
                     if self.team is not None:
                         try:
                             stats["learned"] = (stats.get("learned", 0) or 0) + \
-                                self.team.learn_from_result(m.match_id, hg, ag)
+                                self.team.learn_from_result(m.match_id, hg, ag, stats=st_ov)
                         except Exception as e:
                             self.log.debug("learn %s : %r", m.match_id, e)
                     continue
@@ -878,6 +937,7 @@ class Pipeline:
                 except Exception as e:
                     self.log.debug("result_all %s : %r", m.match_id, e)
             primary = None
+            primary_stats = None
             for src, res in checks:
                 try:
                     hg, ag = float(res["home_goals"]), float(res["away_goals"])
@@ -885,6 +945,7 @@ class Pipeline:
                     continue
                 if primary is None:
                     primary = (src, hg, ag)
+                    primary_stats = _result_stats(res)
                     continue
                 if primary[1] != hg or primary[2] != ag:
                     stats["conflicts"] += 1
@@ -896,23 +957,30 @@ class Pipeline:
                     self.log.warning("Desaccord resultats %s : %s %g-%g vs %s %g-%g",
                                      m.label(), primary[0], primary[1], primary[2],
                                      src, hg, ag)
+                    continue
+                if primary_stats is None:
+                    # 2e avis concordant : ses compteurs secondaires font foi
+                    primary_stats = _result_stats(res)
             if primary is None:
                 res, src = self.router.result(m)
                 if res and "home_goals" in res and "away_goals" in res:
                     try:
                         primary = (src, float(res["home_goals"]), float(res["away_goals"]))
+                        primary_stats = _result_stats(res)
                     except Exception:
                         primary = None
+                        primary_stats = None
             if primary is None:
                 continue
             src, hg, ag = primary
-            self.db.save_outcome(m.match_id, hg, ag)
+            self.db.save_outcome(m.match_id, hg, ag, stats=primary_stats)
             self.db.exec("UPDATE matches SET status='finished' WHERE match_id=?", (m.match_id,))
             stats["recorded"] += 1
             self.log.info("Resultat %s : %g-%g (%s)", m.label(), hg, ag, src)
             # --- calibration : chaque reco resolue rejoint son bucket ---
             try:
-                stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
+                stats["calibrated"] += self._record_calibration(
+                    m.match_id, hg, ag, stats=primary_stats)
             except Exception as e:
                 self.log.debug("calibration %s : %r", m.match_id, e)
             # --- CLV : cote prise vs cote de cloture (qualite de la prise) ---
@@ -923,7 +991,7 @@ class Pipeline:
             if self.team is not None:
                 try:
                     stats["learned"] = (stats.get("learned", 0) or 0) + \
-                        self.team.learn_from_result(m.match_id, hg, ag)
+                        self.team.learn_from_result(m.match_id, hg, ag, stats=primary_stats)
                 except Exception as e:
                     self.log.debug("learn %s : %r", m.match_id, e)
         # --- maintenance quotidienne de la conscience (purge anti-crevasse) ---
@@ -940,7 +1008,8 @@ class Pipeline:
             self.log.info("Resultats : %s", stats)
         return stats
 
-    def _record_calibration(self, match_id: str, hg: float, ag: float) -> int:
+    def _record_calibration(self, match_id: str, hg: float, ag: float,
+                            stats: Optional[dict] = None) -> int:
         """Alimente les buckets de calibration avec chaque recommandation resolue."""
         rows = self.db.query(
             "SELECT market_key, line, model_prob, payload FROM recommendations "
@@ -959,7 +1028,7 @@ class Pipeline:
                     outcome = ""
                 if not p or not outcome:
                     continue
-                hit = _hit_of(r["market_key"], r["line"], outcome, hg, ag)
+                hit = _hit_of(r["market_key"], r["line"], outcome, hg, ag, stats=stats)
                 if hit is None:
                     continue
                 calib.record(p, hit, r["market_key"])

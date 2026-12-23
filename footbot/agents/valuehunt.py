@@ -119,15 +119,22 @@ class ValueHunt:
             cutoff = (now - timedelta(days=7)).date().isoformat()
             hits = total = 0
             rows2 = self.db.query(
-                """SELECT v.payload, o.home_goals, o.away_goals
+                """SELECT v.payload, v.verdict, o.home_goals, o.away_goals, o.stats
                    FROM value_verdicts v JOIN outcomes o ON o.match_id=v.match_id
                    WHERE v.scored=1 AND substr(v.created_at,1,10) >= ?""", (cutoff,))
             for r in rows2:
                 try:
                     pl = json_loads(r["payload"] or "{}")
+                    st = None
+                    try:
+                        raw_st = r["stats"] if "stats" in r.keys() else None
+                        st = json_loads(raw_st) if raw_st else None
+                    except Exception:
+                        st = None
                     hit = _hit_of(pl.get("market_key"), pl.get("line"),
                                   pl.get("outcome") or "",
-                                  float(r["home_goals"]), float(r["away_goals"]))
+                                  float(r["home_goals"]), float(r["away_goals"]),
+                                  stats=st if isinstance(st, dict) else None)
                     if hit is None:
                         continue
                     total += 1
