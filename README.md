@@ -101,6 +101,29 @@ suivant (ou un plan payant). Le watchdog local ci-dessous prend alors le relais.
 python -m pytest tests/ -q
 ```
 
+## Backtest walk-forward (calibration des seuils)
+
+`tools/backtest.py` rejoue la chaîne d'analyse (profils de force → lambdas → matrice
+Poisson/Dixon-Coles → probabilités de marché → `select_best` avec ancrage marché) sur
+les CSV de saison football-data.co.uk, **sans fuite du futur** : les profils et l'Elo
+interne d'une journée J ne voient que les matchs strictement antérieurs.
+
+```bash
+python tools/backtest.py --divisions E0 --seasons 2425,2526,2627 \
+    --eval-seasons 2526,2627 --devig power --half-lives 0,240 \
+    --elo-weights 0,0.4 --anchor-weights 0,0.15,0.25,0.4 \
+    --out data/backtest_e0.json
+```
+
+Il mesure le log-loss/Brier 1X2 (modèle seul / ancré) contre le marché (ouverture,
+clôture), la ROI à mise plate au seuil EV du sélecteur et le CLV (cote prise vs
+meilleure cote de clôture, et vs probabilité fair de clôture). Les CSV sont mis en
+cache dans `data/backtest_cache/` (ignoré par git).
+
+Limites : pas d'Elo externe, d'absences, d'arbitre, de calibration bayésienne, de
+drift de cotes ni d'agents ; les CSV 2425/2526 n'ont pas de xG ; le prix jouable est
+la meilleure cote d'**ouverture** réelle, pas la cote live de la prod.
+
 ## Limites (transparence)
 
 - Les absences/compositions dépendent surtout de Sofascore, souvent bloqué (403) hors
