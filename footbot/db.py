@@ -69,6 +69,10 @@ CREATE INDEX IF NOT EXISTS idx_odds_hist
 CREATE TABLE IF NOT EXISTS calib (
   bucket INTEGER PRIMARY KEY, n INTEGER, hits REAL, updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS calib_market (
+  market_key TEXT, bucket INTEGER, n INTEGER, hits REAL, updated_at TEXT,
+  PRIMARY KEY (market_key, bucket)
+);
 CREATE TABLE IF NOT EXISTS result_overrides (
   match_id TEXT PRIMARY KEY, home_goals REAL, away_goals REAL,
   note TEXT, created_utc TEXT
@@ -107,7 +111,16 @@ class DB:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(_SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Migrations douces : ajoute les colonnes manquantes sans perte."""
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(recommendations)")}
+        if "closing_odds" not in cols:
+            self._conn.execute("ALTER TABLE recommendations ADD COLUMN closing_odds REAL")
+        if "clv" not in cols:
+            self._conn.execute("ALTER TABLE recommendations ADD COLUMN clv REAL")
 
     # ---------- generiques ----------
     def exec(self, sql: str, params: Tuple = ()) -> None:
@@ -176,6 +189,15 @@ class DB:
                FROM quotes WHERE match_id=? GROUP BY market_key, line, outcome""",
             (match_id,))
         return {(r["market_key"], r["line"], r["outcome"]): dict(r) for r in rows}
+
+    def all_quotes(self, match_id: str) -> List[Dict]:
+        """Dernière cote par (marché, ligne, issue, bookmaker) — base du
+        consensus de-vig (une seule ligne par book, la plus récente)."""
+        return [dict(r) for r in self.query(
+            """SELECT market_key, line, outcome, decimal_odds, bookmaker, source,
+                      MAX(fetched_at) AS fetched_at
+               FROM quotes WHERE match_id=?
+               GROUP BY market_key, line, outcome, bookmaker""", (match_id,))]
 
     def quotes_fetched_at(self, match_id: str) -> Optional[str]:
         rows = self.query("SELECT MAX(fetched_at) AS t FROM quotes WHERE match_id=?", (match_id,))
@@ -316,9 +338,12 @@ class DB:
         return dict(rows[0]) if rows else None
 
     def pending_outcomes(self, before_iso: str):
+        """Matchs en attente de résultat : inclut les matchs passés 'live'
+        (posé par la fusion quand ESPN voit le match en cours) — sinon un match
+        passé live n'était JAMAIS résolu (ni calibration ni apprentissage)."""
         return [dict(r) for r in self.query(
             """SELECT m.* FROM matches m
-               WHERE m.kickoff_utc < ? AND m.status='scheduled'
+               WHERE m.kickoff_utc < ? AND m.status IN ('scheduled','live')
                AND m.match_id NOT IN (SELECT match_id FROM outcomes) LIMIT 200""",
             (before_iso,))]
 
@@ -410,6 +435,43 @@ class DB:
                ON CONFLICT(bucket) DO UPDATE SET n = n + 1,
                  hits = hits + excluded.hits, updated_at = excluded.updated_at""",
             (int(bucket), float(hit), _now_iso()))
+
+    def calib_bin_market(self, market_key: str, bucket: int):
+        """Bucket de calibration propre a un marche (1X2 / TOTAL / AH...)."""
+        rows = self.query(
+            "SELECT n, hits FROM calib_market WHERE market_key=? AND bucket=?",
+            (str(market_key), int(bucket)))
+        if not rows:
+            return None
+        return (rows[0]["n"], rows[0]["hits"])
+
+    def calib_update_market(self, market_key: str, bucket: int, p: float, hit: float) -> None:
+        self.exec(
+            """INSERT INTO calib_market(market_key, bucket, n, hits, updated_at)
+               VALUES (?,?,1,?,?)
+               ON CONFLICT(market_key, bucket) DO UPDATE SET n = n + 1,
+                 hits = hits + excluded.hits, updated_at = excluded.updated_at""",
+            (str(market_key), int(bucket), float(hit), _now_iso()))
+
+    # ---------- CLV (Closing Line Value) ----------
+    def set_clv(self, match_id: str, market_key: str, closing_odds: float,
+                clv: float) -> None:
+        self.exec(
+            "UPDATE recommendations SET closing_odds=?, clv=? "
+            "WHERE match_id=? AND market_key=?",
+            (float(closing_odds), float(clv), match_id, market_key))
+
+    def clv_stats(self) -> Dict[str, float]:
+        """Stats CLV : n paris mesures, CLV moyen, nb de clotures battues."""
+        rows = self.query(
+            "SELECT COUNT(*) AS n, AVG(clv) AS avg_clv, "
+            "SUM(CASE WHEN clv > 0 THEN 1 ELSE 0 END) AS beat "
+            "FROM recommendations WHERE clv IS NOT NULL")
+        if not rows:
+            return {"n": 0, "avg": 0.0, "beat": 0}
+        r = rows[0]
+        return {"n": int(r["n"] or 0), "avg": float(r["avg_clv"] or 0.0),
+                "beat": int(r["beat"] or 0)}
 
     # ---------- sante sources ----------
     def record_health(self, source: str, ok: bool, error: str = "") -> None:

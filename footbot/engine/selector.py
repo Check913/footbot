@@ -5,6 +5,7 @@ compare tous les scénarios, retient la MEILLEURE option (EV max) ou refuse
 from typing import Dict, List, Optional, Tuple
 
 from ..models import Analysis, MarketEval, Quote
+from .market import anchor_prob, canonical_line
 
 OUTCOME_KEYS = {"1X2": ("HOME", "DRAW", "AWAY"),
                 "TOTAL": ("OVER", "UNDER"),
@@ -31,7 +32,17 @@ def _model_prob(probs: Dict, market_key: str, line: Optional[float],
             tab = probs[market_key][round(line, 2)]
             return tab[outcome]
         if market_key == "AH":
-            node = probs["AH"].get(round(line, 2)) or probs["AH"].get(line)
+            # Les lignes AH sont stockées PAR ÉQUIPE (la cote AWAY porte le
+            # handicap de l'équipe extérieure, ex. fdata AWAY = -AHh, ESPN
+            # sign=-1) ; la matrice est indexée par le handicap DOMICILE.
+            # Pour AWAY il faut donc le nœud -ligne, sinon on lit la
+            # probabilité du mauvais côté du handicap.
+            if outcome == "AWAY":
+                node = probs["AH"].get(round(-line, 2))
+                if node is None:
+                    node = probs["AH"].get(-line)
+            else:
+                node = probs["AH"].get(round(line, 2)) or probs["AH"].get(line)
             if not node:
                 return None
             return node[outcome]["WIN"] + 0.5 * node[outcome]["PUSH"]
@@ -123,13 +134,17 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
                 cfg, completeness: float, risks: List[str],
                 missing: List[str], evidence: List,
                 n_history_home: int, n_history_away: int,
-                calibrator=None, odds_hist=None, extra_conf: float = 0.0
+                calibrator=None, odds_hist=None, extra_conf: float = 0.0,
+                market_anchor: Optional[Dict] = None, anchor_weight: float = 0.0
                 ) -> Tuple[Analysis, Optional["Recommendation"]]:
     """Construit l'analyse complete puis la meilleure recommandation validee.
 
     calibrator : Calibrator Beta-Binomial (reajuste p vers la frequence observee).
     odds_hist  : historique des cotes du match (drift du marche).
-    extra_conf : bonus de confiance multi-sources (corroboration), deja borne."""
+    extra_conf : bonus de confiance multi-sources (corroboration), deja borne.
+    market_anchor : consensus fair-prob de-vig {(mkey, ligne_canonique, outcome): p}
+                   (engine.market.consensus_from_quotes) ; None -> pas d'ancrage.
+    anchor_weight : poids de l'ancrage marché (0 = modèle seul, 1 = marché seul)."""
     from ..models import Recommendation
     min_ev = float(cfg.get("analysis.min_ev", 0.03))
     min_edge = float(cfg.get("analysis.min_edge", 0.04))
@@ -162,12 +177,27 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
             continue
         if calibrator is not None:
             # calibration bayesienne : p rejoint la frequence reelle observee
-            # historiquement dans ce bucket (le bot n'insiste JAMAIS sur ses biais)
-            p = calibrator.adjust(p)
+            # historiquement dans ce bucket (le bot n'insiste JAMAIS sur ses biais).
+            # Par marché quand l'echantillon le permet, repli global sinon.
+            try:
+                p = calibrator.adjust(p, mkey)
+            except TypeError:
+                p = calibrator.adjust(p)
+        notes = ""
+        if market_anchor and anchor_weight > 0:
+            # ancrage marché : le modele est ramene vers la proba fair du
+            # consensus de-vig → un edge n'est retenu que si le modele ET le
+            # prix disponible (line-shopping) le justifient tous les deux.
+            q_fair = market_anchor.get(
+                (mkey, canonical_line(mkey, line, outcome), outcome))
+            if q_fair is not None:
+                p_before = p
+                p = anchor_prob(p, q_fair, anchor_weight)
+                if abs(p - p_before) >= 0.003:
+                    notes = f"ancre marché {q_fair:.0%}"
         odds = float(row["odds"])
         ev = p * odds - 1.0
         edge = p - 1.0 / odds
-        notes = ""
         drift = _drift_factor(odds_hist, mkey, line, outcome) if odds_hist else None
         if drift is not None:
             change, npts = drift

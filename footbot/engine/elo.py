@@ -20,13 +20,28 @@ def _gd_factor(gd: int) -> float:
     return 1.0
 
 
+def _adapt_k(n_games: int) -> float:
+    """K adaptatif : plus grand pour les equipes a faible historique.
+
+    Un promu / un club inconnu demarre a 1500 et doit converger vite ; un club
+    installe a un Elo deja stable et bouger moins evite le bruit."""
+    if n_games < 5:
+        return 1.5
+    if n_games < 12:
+        return 1.25
+    return 1.0
+
+
 def compute_elos(db, k: float = 24.0, base: float = 1500.0, hfa: float = 65.0,
-                 max_rows: int = 40000) -> Dict[str, Tuple[float, int]]:
+                 max_rows: int = 40000,
+                 adaptive: bool = True) -> Dict[str, Tuple[float, int]]:
     """Elo de chaque equipe : dict norm_equipe -> (elo, n_matchs_utilises).
 
     Source : table team_stats (chaque ligne = le point de vue d'une equipe sur un
     match joue) + table outcomes (matchs decouverts puis termines). Les paires
     sont dedupliquees ; les matchs futurs (eventuels) sont ignores.
+    adaptive : K croissant pour les equipes a faible historique (zero-sum
+    preserve : les deux equipes du match partagent le meme K effectif).
     """
     rows = db.query(
         "SELECT team_norm, date, opponent_norm, is_home, payload FROM team_stats "
@@ -75,7 +90,10 @@ def compute_elos(db, k: float = 24.0, base: float = 1500.0, hfa: float = 65.0,
             actual = 0.5
         else:
             actual = 0.0
-        delta = k * _gd_factor(int(abs(hg - ag))) * (actual - expect_h)
+        k_eff = k
+        if adaptive:
+            k_eff = k * max(_adapt_k(played.get(home, 0)), _adapt_k(played.get(away, 0)))
+        delta = k_eff * _gd_factor(int(abs(hg - ag))) * (actual - expect_h)
         elos[home] = eh + delta
         elos[away] = ea - delta
         played[home] = played.get(home, 0) + 1

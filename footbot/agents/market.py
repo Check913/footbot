@@ -97,6 +97,62 @@ class MarketAgent(BaseAgent):
                     "against", self._w(min(0.7, chg * 3.0)), scoreable=True,
                     match_id=match.match_id))
 
+        # --- steam : mouvement du CONSENSUS de-vige (pas d'un seul book) ---
+        # Un book isole qui bouge = bruit ; tout le consensus qui glisse vers
+        # notre pari = argent informe ("steam"). On compare la proba fair du
+        # consensus au premier et au dernier snapshot de odds_history.
+        if sib:
+            try:
+                from ..engine.market import canonical_line, consensus_from_quotes
+                snaps: Dict[str, List[Dict]] = {}
+                for r in (ctx.get("odds_hist") or []):
+                    try:
+                        if r.get("market_key") != rec.market_key:
+                            continue
+                        if (r.get("line") is None) != (rec.line is None):
+                            continue
+                        if rec.line is not None and \
+                                abs(float(r.get("line")) - float(rec.line)) > 1e-9:
+                            continue
+                        ts = str(r.get("fetched_at") or "")
+                        if not ts:
+                            continue
+                        snaps.setdefault(ts, []).append(r)
+                    except Exception:
+                        continue
+                if len(snaps) >= 2:
+                    times = sorted(snaps)
+                    key = (rec.market_key,
+                           canonical_line(rec.market_key, rec.line, rec.outcome),
+                           rec.outcome)
+
+                    def _fair(ts):
+                        qs = [{"market_key": x.get("market_key"), "line": x.get("line"),
+                               "outcome": x.get("outcome"),
+                               "decimal_odds": x.get("decimal_odds"),
+                               "bookmaker": x.get("bookmaker")} for x in snaps[ts]]
+                        return consensus_from_quotes(qs, min_books=1).get(key)
+
+                    f0, f1 = _fair(times[0]), _fair(times[-1])
+                    if f0 is not None and f1 is not None:
+                        move = f1 - f0
+                        if move >= 0.03:
+                            out.append(AgentFinding(
+                                self.name, "steam",
+                                "Consensus +%d pts vers ce pari (argent informe)"
+                                % round(move * 100),
+                                "for", self._w(min(0.8, move * 10)),
+                                scoreable=True, match_id=match.match_id))
+                        elif move <= -0.03:
+                            out.append(AgentFinding(
+                                self.name, "steam",
+                                "Consensus %d pts contre ce pari : le marche s'en detourne"
+                                % round(move * 100),
+                                "against", self._w(min(0.8, abs(move) * 10)),
+                                scoreable=True, match_id=match.match_id))
+            except Exception:
+                pass
+
         # --- line-shopping : meilleure cote vs moyenne des bookmakers ---
         try:
             if rec.line is None:

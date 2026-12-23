@@ -17,13 +17,15 @@ _HARD = ("out", "suspend", "injur", "injur", "doubt", "ill")
 _SOFT = ("question", "day-to-day", "doubtful")
 
 
-def absence_factors(missing_home: int, missing_away: int,
+def absence_factors(missing_home, missing_away,
                     w_missing: float = W_MISSING, w_relief: float = W_RELIEF):
     """-> (facteur_attaquant_domicile, facteur_attaquant_extérieur).
-    Les poids sont configurables (absences.w_missing / absences.w_relief)."""
+    Les poids sont configurables (absences.w_missing / absences.w_relief).
+    Accepte des demi-absences (0.5 = joueur "questionable") : la troncature
+    int() effaçait ces demi-absences et faussait le modèle."""
     try:
-        mh = max(0, int(missing_home or 0))
-        ma = max(0, int(missing_away or 0))
+        mh = max(0.0, float(missing_home or 0))
+        ma = max(0.0, float(missing_away or 0))
     except (TypeError, ValueError):
         return 1.0, 1.0
     w_missing = max(0.0, float(w_missing))
@@ -33,13 +35,15 @@ def absence_factors(missing_home: int, missing_away: int,
     return f_home, f_away
 
 
-def count_absences(injuries: Optional[dict], team_norm: str) -> int:
-    """Nombre pondéré d'indisponibles d'une équipe.
+def count_absences(injuries: Optional[dict], team_norm: str) -> float:
+    """Nombre pondéré d'indisponibles d'une équipe (float : un joueur
+    "questionable" vaut 0.5 ; l'arrondi bancaire de round() faisait perdre
+    les demi-absences, ex. 2.5 -> 2).
 
     injuries : {team_norm: [{"player": ..., "status": ...}, ...]} (sortie des
     adapteurs, déjà fusionnée en UNION par crossref.union_absences)."""
     if not isinstance(injuries, dict) or not team_norm:
-        return 0
+        return 0.0
     entries = injuries.get(team_norm) or []
     n = 0.0
     for e in entries:
@@ -48,4 +52,4 @@ def count_absences(injuries: Optional[dict], team_norm: str) -> int:
             n += 1.0
         elif any(w in st for w in _SOFT):
             n += 0.5
-    return int(round(n))
+    return n

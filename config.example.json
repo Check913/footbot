@@ -40,7 +40,11 @@
     "home_adv_factor": 1.15,
     "kelly_fraction": 0.25,
     "max_stake_units": 2.0,
-    "max_matches_analyzed_per_cycle": 80
+    "max_matches_analyzed_per_cycle": 80,
+    "market_anchor_weight": 0.25,
+    "market_anchor_min_books": 1,
+    "devig_method": "power",
+    "form_half_life_days": 0.0
   },
   "schedule": {
     "discover_cron": "08:05",

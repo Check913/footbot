@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .engine.elo import compute_elos, load_elos, store_elos, supremacy
 from .engine.goals import build_score_matrix, market_probs_from_matrix
+from .engine.market import consensus_from_quotes
 from .engine.props import PropsModel
 from .engine.selector import select_best
 from .engine.strength import TeamProfile, build_profiles
@@ -56,8 +57,11 @@ def local_date(dt: Optional[datetime], tz: ZoneInfo) -> Optional[date]:
 
 
 def _blend_goals(s: MatchStats, xg_weight: float) -> Tuple[float, float]:
-    g = (xg_weight * s.xg_for + (1 - xg_weight) * s.goals_for) if s.xg_for else s.goals_for
-    ga = (xg_weight * s.xg_against + (1 - xg_weight) * s.goals_against) if s.xg_against else s.goals_against
+    # xG = 0.0 est une mesure valide (None = inconnu) : ne pas l'effacer.
+    g = (xg_weight * s.xg_for + (1 - xg_weight) * s.goals_for) \
+        if s.xg_for is not None else s.goals_for
+    ga = (xg_weight * s.xg_against + (1 - xg_weight) * s.goals_against) \
+        if s.xg_against is not None else s.goals_against
     return max(0.0, g), max(0.0, ga)
 
 
@@ -148,7 +152,19 @@ def _external_sup(ext_elos: Dict[str, Dict], home_norm: str, away_norm: str,
 def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float):
     """Resolution d'un pari : 1.0 gagne / 0.5 push / 0.0 perdu.
     Retourne None si le marche n'est pas resolvable avec les buts (corners...).
-    AH en quarts (x.25) : settlement en deux demi-mises (ligne-0.25 / ligne+0.25)."""
+    Lignes en quarts (x.25/x.75) : settlement en deux demi-mises
+    (ligne-0.25 / ligne+0.25) pour TOTAL, TEAM_TOTAL et AH.
+    AH : la ligne portée par la cote est le handicap de l'équipe pariée
+    (convention des sources : fdata AWAY = -AHh, ESPN sign=-1)."""
+    def _quarter(c: float) -> bool:
+        return abs(round(c * 4) - c * 4) < 1e-9 and round(c * 4) % 2 == 1
+
+    def _over_hit(value: float, ln: float, over: bool) -> float:
+        if abs(value - ln) < 1e-9:
+            return 0.5
+        won = (value > ln) if over else (value < ln)
+        return 1.0 if won else 0.0
+
     if market_key == "1X2":
         if hg == ag:
             return 1.0 if outcome == "DRAW" else 0.0
@@ -157,28 +173,28 @@ def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float):
     if market_key == "BTTS":
         both = hg > 0 and ag > 0
         return 1.0 if (outcome == "YES") == both else 0.0
-    if market_key == "TOTAL" and line is not None:
-        total = hg + ag
-        if total == float(line):
-            return 0.5
-        won = (total > float(line)) if outcome == "OVER" else (total < float(line))
-        return 1.0 if won else 0.0
-    if market_key in ("TEAM_TOTAL_HOME", "TEAM_TOTAL_AWAY") and line is not None:
-        g = hg if market_key == "TEAM_TOTAL_HOME" else ag
-        if g == float(line):
-            return 0.5
-        won = (g > float(line)) if outcome == "OVER" else (g < float(line))
-        return 1.0 if won else 0.0
+    if market_key in ("TOTAL", "TEAM_TOTAL_HOME", "TEAM_TOTAL_AWAY") and line is not None:
+        if market_key == "TOTAL":
+            value = hg + ag
+        else:
+            value = hg if market_key == "TEAM_TOTAL_HOME" else ag
+        c = float(line)
+        over = outcome == "OVER"
+        if _quarter(c):
+            # ex. OVER 2.25 avec 2 buts = demi-mise push (2.0) + demi-mise perdue (2.5) = 0.25
+            return (_over_hit(value, c - 0.25, over) + _over_hit(value, c + 0.25, over)) / 2.0
+        return _over_hit(value, c, over)
     if market_key == "AH" and line is not None:
         def comp(c: float, out: str) -> float:
-            adj = ((hg - ag) + c) if out == "HOME" else ((ag - hg) - c)
+            # c = handicap de l'equipe pariee (perspective de cette equipe)
+            adj = ((hg - ag) + c) if out == "HOME" else ((ag - hg) + c)
             if adj > 0:
                 return 1.0
             if adj == 0:
                 return 0.5
             return 0.0
         c = float(line)
-        if abs(round(c * 4) - c * 4) < 1e-9 and round(c * 4) % 2 == 1:
+        if _quarter(c):
             return (comp(c - 0.25, outcome) + comp(c + 0.25, outcome)) / 2.0
         return comp(c, outcome)
     return None  # corners / cartons / tirs : resolution avec d'autres donnees
@@ -487,6 +503,7 @@ class Pipeline:
         matches = self._window_matches(now, hours)[:cap]
         min_hist = int(self.cfg.get("analysis.min_history_matches", 6))
         xg_weight = float(self.cfg.get("analysis.xg_weight", 0.65))
+        half_life = float(self.cfg.get("analysis.form_half_life_days", 0.0))
         hf = float(self.cfg.get("analysis.home_adv_factor", 1.15))
         rho = float(self.cfg.get("analysis.rho_dixon_coles", -0.05))
         ref_weight = float(self.cfg.get("analysis.referee_weight", 0.55))
@@ -511,7 +528,8 @@ class Pipeline:
                 histories[t] = self.db.team_history(t, 25)
         league_of = _league_of(histories)
         means = league_means(histories, league_of, xg_weight)
-        profiles = build_profiles(histories, league_of, xg_weight=xg_weight)
+        profiles = build_profiles(histories, league_of, xg_weight=xg_weight,
+                                  half_life_days=half_life)
 
         # --- Elo interne : entraine sur TOUTE la base (toutes ligues + resultats
         # UEFA ESPN qui les relient), stocke en kv, blendé dans les lambdas ---
@@ -573,7 +591,22 @@ class Pipeline:
             quoted_totals = sorted({round(l, 2) for (k, l, o) in best_quotes if k == "TOTAL" and l is not None})
             quoted_ah = sorted({round(l, 2) for (k, l, o) in best_quotes if k == "AH" and l is not None})
             total_lines = sorted(set(quoted_totals) | {1.5, 2.5, 3.5})
-            ah_lines = sorted(set(quoted_ah) | {-1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0})
+            # miroir des lignes AH : les cotes sont stockees par equipe (AWAY = -home)
+            # et la matrice est indexee par le handicap DOMICILE.
+            ah_lines = sorted(set(quoted_ah) | {-l for l in quoted_ah}
+                              | {-1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0})
+            # --- ancrage marché : consensus fair-prob de-vigué multi-books ---
+            anchor_weight = float(self.cfg.get("analysis.market_anchor_weight", 0.25))
+            market_anchor = None
+            if anchor_weight > 0:
+                try:
+                    market_anchor = consensus_from_quotes(
+                        self.db.all_quotes(m.match_id),
+                        method=str(self.cfg.get("analysis.devig_method", "power")),
+                        min_books=int(self.cfg.get("analysis.market_anchor_min_books", 1)))
+                except Exception as e:
+                    self.log.debug("market_anchor %s : %r", m.match_id, e)
+                    market_anchor = None
             probs = market_probs_from_matrix(matrix, total_lines=total_lines, ah_lines=ah_lines)
             props = PropsModel(home_p, away_p,
                                referee=self.db.referee("fdata", m.referee or ""),
@@ -601,7 +634,8 @@ class Pipeline:
                 m, matrix, probs, props, best_quotes, self.cfg, completeness,
                 risks=risks, missing=missing, evidence=evidence,
                 n_history_home=n_h, n_history_away=n_a,
-                calibrator=calib, odds_hist=odds_hist, extra_conf=extra_conf)
+                calibrator=calib, odds_hist=odds_hist, extra_conf=extra_conf,
+                market_anchor=market_anchor, anchor_weight=anchor_weight)
             stats["analyzed"] += 1
             consc_info = None
             if rec is not None and self.team is not None:
@@ -824,6 +858,10 @@ class Pipeline:
                         stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
                     except Exception as e:
                         self.log.debug("calibration %s : %r", m.match_id, e)
+                    try:
+                        stats["clv"] = (stats.get("clv", 0) or 0) + self._record_clv(m.match_id)
+                    except Exception as e:
+                        self.log.debug("clv %s : %r", m.match_id, e)
                     if self.team is not None:
                         try:
                             stats["learned"] = (stats.get("learned", 0) or 0) + \
@@ -877,6 +915,11 @@ class Pipeline:
                 stats["calibrated"] += self._record_calibration(m.match_id, hg, ag)
             except Exception as e:
                 self.log.debug("calibration %s : %r", m.match_id, e)
+            # --- CLV : cote prise vs cote de cloture (qualite de la prise) ---
+            try:
+                stats["clv"] = (stats.get("clv", 0) or 0) + self._record_clv(m.match_id)
+            except Exception as e:
+                self.log.debug("clv %s : %r", m.match_id, e)
             if self.team is not None:
                 try:
                     stats["learned"] = (stats.get("learned", 0) or 0) + \
@@ -919,7 +962,61 @@ class Pipeline:
                 hit = _hit_of(r["market_key"], r["line"], outcome, hg, ag)
                 if hit is None:
                     continue
-                calib.record(p, hit)
+                calib.record(p, hit, r["market_key"])
+                n += 1
+            except Exception:
+                continue
+        return n
+
+    def _record_clv(self, match_id: str) -> int:
+        """CLV (Closing Line Value) : cote prise vs cote de cloture.
+
+        Les cotes de cloture football-data sont stockees avec un bookmaker
+        suffixe '(cloture)' / '(closing)'. On retient la meilleure cote de
+        cloture disponible pour la meme selection (mesure conservatrice) ;
+        CLV = cote_prise / cloture - 1 (> 0 : on a battu le marche final).
+        """
+        recs = self.db.query(
+            "SELECT market_key, line, odds, payload FROM recommendations "
+            "WHERE match_id=?", (match_id,))
+        n = 0
+        for r in recs:
+            try:
+                outcome = ""
+                try:
+                    outcome = str((json.loads(r["payload"] or "{}")).get("outcome") or "")
+                except Exception:
+                    outcome = ""
+                if not outcome:
+                    continue
+                taken = float(r["odds"] or 0)
+                if taken <= 1.001:
+                    continue
+                closing = self.db.query(
+                    "SELECT line, decimal_odds FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? "
+                    "AND (lower(bookmaker) LIKE '%cloture%' "
+                    "     OR lower(bookmaker) LIKE '%closing%')",
+                    (match_id, r["market_key"], outcome))
+                best_close = None
+                for c in closing:
+                    try:
+                        if r["line"] is None:
+                            if c["line"] is not None:
+                                continue
+                        else:
+                            if c["line"] is None or \
+                                    abs(float(c["line"]) - float(r["line"])) > 1e-6:
+                                continue
+                        o = float(c["decimal_odds"] or 0)
+                    except Exception:
+                        continue
+                    if o > 1.001 and (best_close is None or o > best_close):
+                        best_close = o
+                if best_close is None:
+                    continue
+                self.db.set_clv(match_id, r["market_key"], best_close,
+                                taken / best_close - 1.0)
                 n += 1
             except Exception:
                 continue

@@ -36,7 +36,9 @@ class TeamProfile:
 
 
 def _blend(xg, goals, xg_weight: float) -> float:
-    if xg is not None and xg > 0:
+    # xG = 0.0 est une MESURE (match sans occasion), pas une donnee absente :
+    # seul None signifie "xG inconnu" (l'ancien test xg > 0 l'effacait).
+    if xg is not None:
         return xg_weight * xg + (1 - xg_weight) * goals
     return goals
 
@@ -58,12 +60,17 @@ def _result(s: MatchStats) -> str:
 
 def build_profiles(histories: Dict[str, List[MatchStats]], league_of: Dict[str, str],
                    xg_weight: float = 0.65, shrink_k: int = 6,
-                   min_venue_split: int = 5) -> Dict[str, TeamProfile]:
+                   min_venue_split: int = 5,
+                   half_life_days: float = 0.0) -> Dict[str, TeamProfile]:
     """Construit les profils + moyennes de ligue a partir de TOUT l'historique fourni.
 
     histories : norm_equipe -> liste de MatchStats (recents d'abord ou non, peu importe)
     league_of : norm_equipe -> code de ligue utilise pour les moyennes de reference
+    half_life_days : décroissance temporelle des stats d'équipe (0 = poids égaux
+    à tous les matchs, comportement historique ; 180-240 recommandé pour que
+    la forme récente pèse davantage que les matchs d'il y a 6 mois).
     """
+    half_life = float(half_life_days or 0.0)
     # Moyennes de ligue (par code)
     lg_goals_team: Dict[str, List[float]] = {}
     lg_goals_home: Dict[str, List[float]] = {}
@@ -117,15 +124,34 @@ def build_profiles(histories: Dict[str, List[MatchStats]], league_of: Dict[str, 
         mh, mav = mu("goals_home", lg), mu("goals_away", lg)
         home_rows = [s for s in rows if s.is_home]
         away_rows = [s for s in rows if not s.is_home]
+        try:
+            ref_day = date.fromisoformat(rows[0].date)
+        except Exception:
+            ref_day = None
+
+        def w_of(s) -> float:
+            if half_life <= 0 or ref_day is None:
+                return 1.0
+            try:
+                age = (ref_day - date.fromisoformat(s.date)).days
+            except Exception:
+                return 1.0
+            return 0.5 ** (max(0, age) / half_life)
 
         def sums(rs):
-            g_for = sum(_blend(s.xg_for, s.goals_for, xg_weight) for s in rs)
-            g_ag = sum(_blend(s.xg_against, s.goals_against, xg_weight) for s in rs)
-            return g_for, g_ag, len(rs)
+            # sommes pondérées : n_eff = somme des poids (n matchs si half_life=0)
+            g_for = g_ag = n_eff = 0.0
+            for s in rs:
+                w = w_of(s)
+                g_for += w * _blend(s.xg_for, s.goals_for, xg_weight)
+                g_ag += w * _blend(s.xg_against, s.goals_against, xg_weight)
+                n_eff += w
+            return g_for, g_ag, n_eff
 
         gf_h, ga_h, n_h = sums(home_rows)
         gf_a, ga_a, n_a = sums(away_rows)
-        p.has_venue_split = n_h >= min_venue_split and n_a >= min_venue_split
+        p.has_venue_split = (len(home_rows) >= min_venue_split
+                             and len(away_rows) >= min_venue_split)
         p.att_home = _shrink(gf_h, n_h, mh, shrink_k) / mh
         p.def_home = _shrink(ga_h, n_h, mh, shrink_k) / mh
         p.att_away = _shrink(gf_a, n_a, mav, shrink_k) / mav
@@ -135,8 +161,15 @@ def build_profiles(histories: Dict[str, List[MatchStats]], league_of: Dict[str, 
         p.dfn = _shrink(ga_all, n_all, ma, shrink_k) / ma
 
         def abs_avg(getter, fallback):
-            vals = [getter(s) for s in rows if getter(s) is not None]
-            return (sum(vals) / len(vals)) if vals else fallback
+            num = den = 0.0
+            for s in rows:
+                v = getter(s)
+                if v is None:
+                    continue
+                w = w_of(s)
+                num += w * v
+                den += w
+            return (num / den) if den > 0 else fallback
 
         p.corners_for = abs_avg(lambda s: s.corners_for, mu("corners", lg))
         p.corners_against = abs_avg(lambda s: s.corners_against, mu("corners", lg))
