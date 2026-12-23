@@ -214,7 +214,7 @@ class FdataSource(SourceAdapter):
         # Handicap asiatique : ligne AHh (ouverture) et AHCh (cloture), cotes
         # *AHH/*AHA (ouverture) et *CAHH/*CAHA (cloture). Les DEUX passes sont
         # lues : la cloture porte le suffixe (cloture) -> exclue du consensus
-        # live (engine.market._is_ignored_book) mais exploitee par le CLV.
+        # live (engine.market.is_ignored_book) mais exploitee par le CLV.
         # (L'ancien `break` apres AHh rendait AHCh et les cotes de cloture
         #  inaccessibles, et melangeait cloture et ouverture sous le meme book.)
         for line_col, closing in (("AHh", False), ("AHCh", True)):

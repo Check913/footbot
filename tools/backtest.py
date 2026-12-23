@@ -74,7 +74,7 @@ from footbot.engine.elo import _adapt_k, _gd_factor, supremacy
 from footbot.engine.goals import (build_score_matrix, market_probs_from_matrix,
                                   split_quarter)
 from footbot.engine.market import (anchor_prob, canonical_line,
-                                   consensus_from_quotes, _is_ignored_book)
+                                   consensus_from_quotes, is_ignored_book)
 from footbot.engine.props import PropsModel
 from footbot.engine.selector import select_best
 from footbot.engine.strength import TeamProfile, build_profiles
@@ -185,7 +185,7 @@ def best_quotes_from_opening(quotes) -> Dict[Tuple[str, Optional[float], str], d
     bookmakers (pseudo-books Max/Avg exclus). Meme forme que db.best_quotes."""
     out: Dict[Tuple[str, Optional[float], str], dict] = {}
     for q in quotes or []:
-        if _is_ignored_book(q.bookmaker):
+        if is_ignored_book(q.bookmaker):
             continue
         line = round(float(q.line), 2) if q.line is not None else None
         key = (q.market_key, line, q.outcome)
@@ -200,7 +200,7 @@ def best_quotes_from_opening(quotes) -> Dict[Tuple[str, Optional[float], str], d
 def consensus_quotes(quotes, strip_closing_label: bool = False) -> List[dict]:
     """Transforme des Quote en dicts pour consensus_from_quotes. Pour la cloture,
     retire le suffixe (cloture)/(closing) pour que le consensus ne l'ignore pas
-    (les pseudo-books restent filtres par _is_ignored_book en aval)."""
+    (les pseudo-books restent filtres par is_ignored_book en aval)."""
     out: List[dict] = []
     for q in quotes or []:
         book = q.bookmaker or ""

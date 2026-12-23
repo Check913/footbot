@@ -187,12 +187,30 @@ class DB:
         return n
 
     def best_quotes(self, match_id: str) -> Dict[Tuple[str, Optional[float], str], Dict]:
-        """Meilleure cote (max decimal) par (market_key, line, outcome)."""
+        """Meilleure cote REELLEMENT JOUABLE (max decimal) par (market_key, line,
+        outcome). Les pseudo-books agreges (Max/Avg/Marathon) et les cotes de
+        cloture sont exclus AVANT le max : ce ne sont pas des prix disponibles
+        a la prise, et les laisser gagner faussait l'EV, l'edge, la diversite de
+        bookmakers comptee par le selecteur et la cote affichee."""
+        from .engine.market import is_ignored_book
         rows = self.query(
-            """SELECT market_key, line, outcome, MAX(decimal_odds) AS odds, bookmaker, source
-               FROM quotes WHERE match_id=? GROUP BY market_key, line, outcome""",
-            (match_id,))
-        return {(r["market_key"], r["line"], r["outcome"]): dict(r) for r in rows}
+            """SELECT market_key, line, outcome, decimal_odds, bookmaker, source
+               FROM quotes WHERE match_id=?""", (match_id,))
+        out: Dict[Tuple[str, Optional[float], str], Dict] = {}
+        for r in rows:
+            try:
+                odds = float(r["decimal_odds"] or 0)
+            except (TypeError, ValueError):
+                continue
+            if odds <= 1.0 or is_ignored_book(r["bookmaker"] or ""):
+                continue
+            key = (r["market_key"], r["line"], r["outcome"])
+            cur = out.get(key)
+            if cur is None or odds > float(cur["odds"]):
+                out[key] = {"market_key": r["market_key"], "line": r["line"],
+                            "outcome": r["outcome"], "odds": odds,
+                            "bookmaker": r["bookmaker"], "source": r["source"]}
+        return out
 
     def all_quotes(self, match_id: str) -> List[Dict]:
         """Dernière cote par (marché, ligne, issue, bookmaker) — base du

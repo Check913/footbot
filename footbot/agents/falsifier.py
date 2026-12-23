@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from ..engine.absences import count_absences
+from ..engine.market import is_ignored_book
 from .base import AgentFinding, BaseAgent
 
 
@@ -33,19 +34,23 @@ class FalsifierAgent(BaseAgent):
 
     # ---------- helpers ----------
     def _pick_quotes(self, match, rec) -> List[float]:
+        """Cotes REELLES (bookmakers reels ; pseudo-books Max/Avg et cotes de
+        cloture exclus : inclus dans la mediane, le 'Max' ferait croire a une
+        cote aberrante a chaque match)."""
         try:
             if rec.line is None:
                 rows = self.db.query(
-                    "SELECT decimal_odds FROM quotes WHERE match_id=? AND market_key=? "
-                    "AND outcome=? AND line IS NULL",
+                    "SELECT decimal_odds, bookmaker FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? AND line IS NULL",
                     (match.match_id, rec.market_key, rec.outcome))
             else:
                 rows = self.db.query(
-                    "SELECT decimal_odds FROM quotes WHERE match_id=? AND market_key=? "
-                    "AND outcome=? AND line=?",
+                    "SELECT decimal_odds, bookmaker FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? AND line=?",
                     (match.match_id, rec.market_key, rec.outcome, float(rec.line)))
             return [float(r["decimal_odds"]) for r in rows
-                    if r["decimal_odds"] and float(r["decimal_odds"]) > 1.001]
+                    if r["decimal_odds"] and float(r["decimal_odds"]) > 1.001
+                    and not is_ignored_book(r["bookmaker"] or "")]
         except Exception:
             return []
 
@@ -114,25 +119,13 @@ class FalsifierAgent(BaseAgent):
             alerts.append(f("thin_history", False,
                             "Historique mince (%d matchs) : profils fragiles" % n_min))
 
-        # 4. drift contraire au pari
-        pts = []
-        for r in (ctx.get("odds_hist") or []):
-            try:
-                if r.get("market_key") != rec.market_key or r.get("outcome") != rec.outcome:
-                    continue
-                rl = r.get("line")
-                if (rl is None) != (rec.line is None):
-                    continue
-                if rec.line is not None and abs(float(rl) - float(rec.line)) > 1e-9:
-                    continue
-                o = float(r.get("decimal_odds") or 0)
-                if o > 1.001:
-                    pts.append((str(r.get("fetched_at") or ""), o))
-            except Exception:
-                continue
-        if len(pts) >= 4:
-            pts.sort(key=lambda t: t[0])
-            chg = (pts[-1][1] - pts[0][1]) / pts[0][1]
+        # 4. drift contraire au pari (une seule serie de bookmaker REEL :
+        #    pseudo-books et clotures exclus, books jamais melanges)
+        from ..engine.selector import _drift_factor
+        drift = _drift_factor(ctx.get("odds_hist") or [], rec.market_key,
+                              rec.line, rec.outcome)
+        if drift is not None and drift[1] >= 4:
+            chg = drift[0]
             if chg >= self._cfgf("falsifier.drift_against", 0.12):
                 alerts.append(f("drift_against", False,
                                 "Cote montee de %.0f%% sur les dernieres releves : le marche fuit ce pari"
