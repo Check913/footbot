@@ -139,15 +139,22 @@ class EspnSource(SourceAdapter):
             comp = (ev.get("competitions") or [{}])[0]
             if not isinstance(comp, dict):
                 continue
-            for o in (comp.get("odds") or [])[:2]:
+            seen_providers = set()
+            for o in (comp.get("odds") or []):
                 if not isinstance(o, dict):
                     continue
                 prov_obj = o.get("provider") or {}
                 if not isinstance(prov_obj, dict):
                     prov_obj = {}
                 prov = (prov_obj.get("name") or "ESPN").strip()
+                if prov.lower() in seen_providers:
+                    # ESPN répète parfois le même fournisseur (un bloc par ligne) :
+                    # on garde le premier bloc complet, sans plafonner à 2 fournisseurs
+                    continue
+                seen_providers.add(prov.lower())
                 ml = o.get("moneyline") or {}
                 side = {"HOME": "home", "DRAW": "draw", "AWAY": "away"}
+                have_draw = False
                 for out_key, sub in side.items():
                     node = ml.get(sub)
                     odds = None
@@ -159,9 +166,11 @@ class EspnSource(SourceAdapter):
                     if odds and odds > 1.0:
                         quotes.append(Quote(match.match_id, "1X2", None, out_key, odds,
                                             prov, self.name, fetched_at=now))
+                        if out_key == "DRAW":
+                            have_draw = True
                 do = o.get("drawOdds") or {}
                 d_odds = american_to_decimal(do.get("moneyLine"))
-                if d_odds and d_odds > 1.0:
+                if d_odds and d_odds > 1.0 and not have_draw:
                     quotes.append(Quote(match.match_id, "1X2", None, "DRAW", d_odds,
                                         prov, self.name, fetched_at=now))
                 # Over / Under

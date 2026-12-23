@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .engine.elo import compute_elos, load_elos, store_elos, supremacy
 from .engine.goals import build_score_matrix, market_probs_from_matrix
+from .engine.market import consensus_from_quotes
 from .engine.props import PropsModel
 from .engine.selector import select_best
 from .engine.strength import TeamProfile, build_profiles
@@ -148,7 +149,19 @@ def _external_sup(ext_elos: Dict[str, Dict], home_norm: str, away_norm: str,
 def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float):
     """Resolution d'un pari : 1.0 gagne / 0.5 push / 0.0 perdu.
     Retourne None si le marche n'est pas resolvable avec les buts (corners...).
-    AH en quarts (x.25) : settlement en deux demi-mises (ligne-0.25 / ligne+0.25)."""
+    Lignes en quarts (x.25/x.75) : settlement en deux demi-mises
+    (ligne-0.25 / ligne+0.25) pour TOTAL, TEAM_TOTAL et AH.
+    AH : la ligne portée par la cote est le handicap de l'équipe pariée
+    (convention des sources : fdata AWAY = -AHh, ESPN sign=-1)."""
+    def _quarter(c: float) -> bool:
+        return abs(round(c * 4) - c * 4) < 1e-9 and round(c * 4) % 2 == 1
+
+    def _over_hit(value: float, ln: float, over: bool) -> float:
+        if abs(value - ln) < 1e-9:
+            return 0.5
+        won = (value > ln) if over else (value < ln)
+        return 1.0 if won else 0.0
+
     if market_key == "1X2":
         if hg == ag:
             return 1.0 if outcome == "DRAW" else 0.0
@@ -157,28 +170,28 @@ def _hit_of(market_key: str, line, outcome: str, hg: float, ag: float):
     if market_key == "BTTS":
         both = hg > 0 and ag > 0
         return 1.0 if (outcome == "YES") == both else 0.0
-    if market_key == "TOTAL" and line is not None:
-        total = hg + ag
-        if total == float(line):
-            return 0.5
-        won = (total > float(line)) if outcome == "OVER" else (total < float(line))
-        return 1.0 if won else 0.0
-    if market_key in ("TEAM_TOTAL_HOME", "TEAM_TOTAL_AWAY") and line is not None:
-        g = hg if market_key == "TEAM_TOTAL_HOME" else ag
-        if g == float(line):
-            return 0.5
-        won = (g > float(line)) if outcome == "OVER" else (g < float(line))
-        return 1.0 if won else 0.0
+    if market_key in ("TOTAL", "TEAM_TOTAL_HOME", "TEAM_TOTAL_AWAY") and line is not None:
+        if market_key == "TOTAL":
+            value = hg + ag
+        else:
+            value = hg if market_key == "TEAM_TOTAL_HOME" else ag
+        c = float(line)
+        over = outcome == "OVER"
+        if _quarter(c):
+            # ex. OVER 2.25 avec 2 buts = demi-mise push (2.0) + demi-mise perdue (2.5) = 0.25
+            return (_over_hit(value, c - 0.25, over) + _over_hit(value, c + 0.25, over)) / 2.0
+        return _over_hit(value, c, over)
     if market_key == "AH" and line is not None:
         def comp(c: float, out: str) -> float:
-            adj = ((hg - ag) + c) if out == "HOME" else ((ag - hg) - c)
+            # c = handicap de l'equipe pariee (perspective de cette equipe)
+            adj = ((hg - ag) + c) if out == "HOME" else ((ag - hg) + c)
             if adj > 0:
                 return 1.0
             if adj == 0:
                 return 0.5
             return 0.0
         c = float(line)
-        if abs(round(c * 4) - c * 4) < 1e-9 and round(c * 4) % 2 == 1:
+        if _quarter(c):
             return (comp(c - 0.25, outcome) + comp(c + 0.25, outcome)) / 2.0
         return comp(c, outcome)
     return None  # corners / cartons / tirs : resolution avec d'autres donnees
@@ -487,6 +500,7 @@ class Pipeline:
         matches = self._window_matches(now, hours)[:cap]
         min_hist = int(self.cfg.get("analysis.min_history_matches", 6))
         xg_weight = float(self.cfg.get("analysis.xg_weight", 0.65))
+        half_life = float(self.cfg.get("analysis.form_half_life_days", 0.0))
         hf = float(self.cfg.get("analysis.home_adv_factor", 1.15))
         rho = float(self.cfg.get("analysis.rho_dixon_coles", -0.05))
         ref_weight = float(self.cfg.get("analysis.referee_weight", 0.55))
@@ -511,7 +525,8 @@ class Pipeline:
                 histories[t] = self.db.team_history(t, 25)
         league_of = _league_of(histories)
         means = league_means(histories, league_of, xg_weight)
-        profiles = build_profiles(histories, league_of, xg_weight=xg_weight)
+        profiles = build_profiles(histories, league_of, xg_weight=xg_weight,
+                                  half_life_days=half_life)
 
         # --- Elo interne : entraine sur TOUTE la base (toutes ligues + resultats
         # UEFA ESPN qui les relient), stocke en kv, blendé dans les lambdas ---
@@ -573,7 +588,22 @@ class Pipeline:
             quoted_totals = sorted({round(l, 2) for (k, l, o) in best_quotes if k == "TOTAL" and l is not None})
             quoted_ah = sorted({round(l, 2) for (k, l, o) in best_quotes if k == "AH" and l is not None})
             total_lines = sorted(set(quoted_totals) | {1.5, 2.5, 3.5})
-            ah_lines = sorted(set(quoted_ah) | {-1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0})
+            # miroir des lignes AH : les cotes sont stockees par equipe (AWAY = -home)
+            # et la matrice est indexee par le handicap DOMICILE.
+            ah_lines = sorted(set(quoted_ah) | {-l for l in quoted_ah}
+                              | {-1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0})
+            # --- ancrage marché : consensus fair-prob de-vigué multi-books ---
+            anchor_weight = float(self.cfg.get("analysis.market_anchor_weight", 0.25))
+            market_anchor = None
+            if anchor_weight > 0:
+                try:
+                    market_anchor = consensus_from_quotes(
+                        self.db.all_quotes(m.match_id),
+                        method=str(self.cfg.get("analysis.devig_method", "power")),
+                        min_books=int(self.cfg.get("analysis.market_anchor_min_books", 1)))
+                except Exception as e:
+                    self.log.debug("market_anchor %s : %r", m.match_id, e)
+                    market_anchor = None
             probs = market_probs_from_matrix(matrix, total_lines=total_lines, ah_lines=ah_lines)
             props = PropsModel(home_p, away_p,
                                referee=self.db.referee("fdata", m.referee or ""),
@@ -601,7 +631,8 @@ class Pipeline:
                 m, matrix, probs, props, best_quotes, self.cfg, completeness,
                 risks=risks, missing=missing, evidence=evidence,
                 n_history_home=n_h, n_history_away=n_a,
-                calibrator=calib, odds_hist=odds_hist, extra_conf=extra_conf)
+                calibrator=calib, odds_hist=odds_hist, extra_conf=extra_conf,
+                market_anchor=market_anchor, anchor_weight=anchor_weight)
             stats["analyzed"] += 1
             consc_info = None
             if rec is not None and self.team is not None:

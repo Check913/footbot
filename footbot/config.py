@@ -121,6 +121,14 @@ DEFAULTS = {
         "drift_bonus_max": 0.04,     # ajustement de confiance borne par le drift
         "drift_min_points": 6,       # nb de points de cote pour croire au drift
         "drift_suspect_change": 0.15,  # cotes s'allongeant de 15%+ -> marche suspect
+        # ancrage marché : shrinkage de la proba modele vers le consensus fair (de-vig)
+        "market_anchor_weight": 0.25,   # 0 = modele seul ; 1 = marche seul
+        "market_anchor_min_books": 1,   # nb mini de books complets pour un consensus
+        "devig_method": "power",        # proportional | power | shin
+        # décroissance temporelle des profils d'equipe (0 = tous les matchs pesent pareil)
+        "form_half_life_days": 0.0,    # 180-240 recommandé (la forme récente pèse plus)
+        "max_edge_plausible": 0.20,
+        "max_prob_plausible": 0.85,
     },
     "calibration": {
         "alpha": 12.0,               # a priori Beta (pseudo-observations)

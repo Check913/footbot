@@ -111,8 +111,9 @@ def test_count_absences_weights_status():
         {"player": "B", "status": "Questionable"},
         {"player": "C", "status": "Suspended"},
     ]}
-    # 1 (out) + 0.5 (questionable) + 1 (suspended) = 2.5 -> arrondi Python 2
-    assert count_absences(inj, "arsenal") == 2
+    # 1 (out) + 0.5 (questionable) + 1 (suspended) = 2.5 : les demi-absences
+    # sont conservées (l'ancien int(round(2.5)) = 2 les effaçait)
+    assert count_absences(inj, "arsenal") == 2.5
     assert count_absences(inj, "everton") == 0
     assert count_absences(None, "arsenal") == 0
 

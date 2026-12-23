@@ -34,6 +34,19 @@ def _to_float(x) -> Optional[float]:
         return None
 
 
+def _to_ah_line(x) -> Optional[float]:
+    """Ligne de handicap asiatique : peut être négative (domicile favori, ex.
+    AHh=-0.5) ou nulle (match équilibré). _to_float la rejetait (v > 0), ce qui
+    supprimait silencieusement TOUS les paris AH sur un favori à domicile."""
+    try:
+        v = float(str(x).strip())
+    except Exception:
+        return None
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    return v
+
+
 def parse_fdata_date(s: str) -> Optional[date]:
     s = (s or "").strip()
     for fmt in ("%d/%m/%Y", "%d/%m/%y"):
@@ -68,6 +81,15 @@ def kickoff_utc(date_str: str, time_str: Optional[str]) -> Optional[datetime]:
         return local.astimezone(timezone.utc)
     except Exception:
         return None
+
+
+def season_code(d: Optional[date] = None) -> str:
+    """Code saison football-data ('2627') pour une date : la saison bascule en juillet.
+    Remplace le '2627' code en dur (le bot devenait aveugle aux resultats et a
+    l'historique dès le passage à la saison suivante)."""
+    d = d or date.today()
+    start = d.year if d.month >= 7 else d.year - 1
+    return f"{start % 100:02d}{(start + 1) % 100:02d}"
 
 
 class FdataSource(SourceAdapter):
@@ -160,7 +182,7 @@ class FdataSource(SourceAdapter):
                                         source, fetched_at=now))
         # Handicap asiatique : ligne AHh (+AHCh cloture) et cotes *AHH/*AHA
         for line_col, oc in (("AHh", "open"), ("AHCh", "closing")):
-            line = _to_float(row.get(line_col, ""))
+            line = _to_ah_line(row.get(line_col, ""))
             if line is None:
                 continue
             for h in hdrs:
@@ -202,7 +224,11 @@ class FdataSource(SourceAdapter):
         """Telecharge/parse les CSV de saison (cache 24h) et remplit team_stats + referee_stats.
         Retourne True si au moins une division a ete chargee."""
         divisions = self.cfg.get("sources.fdata.divisions", ["E0", "SP1"])
-        seasons = self.cfg.get("sources.fdata.history_seasons", ["2627"])
+        seasons = list(self.cfg.get("sources.fdata.history_seasons", []) or [])
+        cur = season_code()
+        if cur not in seasons:
+            # la saison en cours est TOUJOURS suivie (rollover de saison automatique)
+            seasons = [cur] + seasons
         loaded_any = False
         for season in seasons:
             for div in divisions:
@@ -275,8 +301,9 @@ class FdataSource(SourceAdapter):
         div = match.league if match.source == "fdata" or match.league in ("E0", "E1", "D1", "I1", "SP1", "F1") else None
         if not div:
             return None
-        res = self.fetch.get(f"{BASE}/mmz4281/2627/{div}.csv", kind="fdata_season",
-                             respect_robots=False)
+        res = self.fetch.get(
+            f"{BASE}/mmz4281/{season_code(match.kickoff_utc.date())}/{div}.csv",
+            kind="fdata_season", respect_robots=False)
         if res is None:
             return []
         hn, an = match.home_norm, match.away_norm

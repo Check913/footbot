@@ -177,6 +177,15 @@ class DB:
             (match_id,))
         return {(r["market_key"], r["line"], r["outcome"]): dict(r) for r in rows}
 
+    def all_quotes(self, match_id: str) -> List[Dict]:
+        """Dernière cote par (marché, ligne, issue, bookmaker) — base du
+        consensus de-vig (une seule ligne par book, la plus récente)."""
+        return [dict(r) for r in self.query(
+            """SELECT market_key, line, outcome, decimal_odds, bookmaker, source,
+                      MAX(fetched_at) AS fetched_at
+               FROM quotes WHERE match_id=?
+               GROUP BY market_key, line, outcome, bookmaker""", (match_id,))]
+
     def quotes_fetched_at(self, match_id: str) -> Optional[str]:
         rows = self.query("SELECT MAX(fetched_at) AS t FROM quotes WHERE match_id=?", (match_id,))
         return rows[0]["t"] if rows and rows[0]["t"] else None
@@ -316,9 +325,12 @@ class DB:
         return dict(rows[0]) if rows else None
 
     def pending_outcomes(self, before_iso: str):
+        """Matchs en attente de résultat : inclut les matchs passés 'live'
+        (posé par la fusion quand ESPN voit le match en cours) — sinon un match
+        passé live n'était JAMAIS résolu (ni calibration ni apprentissage)."""
         return [dict(r) for r in self.query(
             """SELECT m.* FROM matches m
-               WHERE m.kickoff_utc < ? AND m.status='scheduled'
+               WHERE m.kickoff_utc < ? AND m.status IN ('scheduled','live')
                AND m.match_id NOT IN (SELECT match_id FROM outcomes) LIMIT 200""",
             (before_iso,))]
 
