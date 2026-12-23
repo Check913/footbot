@@ -212,3 +212,33 @@ def test_falsifier_no_odds_outlier_from_max_pseudo_book(tmp_path):
            "injuries": {}, "risks": []}
     out = agent.find(_match("f:2"), ctx)
     assert not any(f.kind == "odds_outlier" for f in out)
+
+
+# ---------------- line-shopping : moyenne sur books reels seulement ----------------
+def test_market_agent_line_shopping_ignores_pseudo_books(tmp_path):
+    # 3 books reels au meme prix + un pseudo-book Max tres genereux : sans le
+    # filtre, best/avg = 3.0/2.25 = +33% -> faux finding 'line_shopping'
+    db = DB(str(tmp_path / "ls1.sqlite3"))
+    from footbot.models import Quote as _Q
+    db.save_quotes([_Q("ls:1", "1X2", None, "HOME", 2.00, b, "fdata")
+                    for b in ("BW", "B365", "P")] +
+                   [_Q("ls:1", "1X2", None, "HOME", 3.00, "Max", "fdata")])
+    rec = SimpleNamespace(match_id="ls:1", market_key="1X2", line=None,
+                          outcome="HOME", model_prob=0.45)
+    agent = MarketAgent(_Cfg({}), db, logging.getLogger("t"), _Mem())
+    out = agent.find(_match("ls:1"), {"rec": rec, "best_quotes": {}, "odds_hist": []})
+    assert not any(f.kind == "line_shopping" for f in out)
+
+
+def test_market_agent_line_shopping_real_book_detected(tmp_path):
+    # vraie best cote > 6% au-dessus de la moyenne de 3 books reels -> finding
+    db = DB(str(tmp_path / "ls2.sqlite3"))
+    from footbot.models import Quote as _Q
+    db.save_quotes([_Q("ls:2", "1X2", None, "HOME", 2.20, "P", "fdata"),
+                    _Q("ls:2", "1X2", None, "HOME", 2.00, "BW", "fdata"),
+                    _Q("ls:2", "1X2", None, "HOME", 2.00, "B365", "fdata")])
+    rec = SimpleNamespace(match_id="ls:2", market_key="1X2", line=None,
+                          outcome="HOME", model_prob=0.45)
+    agent = MarketAgent(_Cfg({}), db, logging.getLogger("t"), _Mem())
+    out = agent.find(_match("ls:2"), {"rec": rec, "best_quotes": {}, "odds_hist": []})
+    assert any(f.kind == "line_shopping" for f in out)

@@ -12,6 +12,7 @@
 """
 from typing import Dict, List
 
+from ..engine.market import is_ignored_book
 from .base import AgentFinding, BaseAgent
 
 SIBLINGS = {
@@ -143,19 +144,22 @@ class MarketAgent(BaseAgent):
                 pass
 
         # --- line-shopping : meilleure cote vs moyenne des bookmakers ---
+        # Seuls les bookmakers REELS comptent : un pseudo-book (Max/Avg) ou une
+        # cote de cloture fausserait la moyenne et la comparaison.
         try:
             if rec.line is None:
                 rows = self.db.query(
-                    "SELECT decimal_odds FROM quotes WHERE match_id=? AND market_key=? "
-                    "AND outcome=? AND line IS NULL",
+                    "SELECT decimal_odds, bookmaker FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? AND line IS NULL",
                     (match.match_id, rec.market_key, rec.outcome))
             else:
                 rows = self.db.query(
-                    "SELECT decimal_odds FROM quotes WHERE match_id=? AND market_key=? "
-                    "AND outcome=? AND line=?",
+                    "SELECT decimal_odds, bookmaker FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? AND line=?",
                     (match.match_id, rec.market_key, rec.outcome, float(rec.line)))
             vals = [float(r["decimal_odds"]) for r in rows
-                    if r["decimal_odds"] and float(r["decimal_odds"]) > 1.001]
+                    if r["decimal_odds"] and float(r["decimal_odds"]) > 1.001
+                    and not is_ignored_book(r["bookmaker"] or "")]
             if len(vals) >= 3:
                 best, avg = max(vals), sum(vals) / len(vals)
                 if avg > 0 and best / avg > 1.06:
