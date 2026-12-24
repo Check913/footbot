@@ -39,7 +39,9 @@ Limites assumees (documentees dans le JSON) :
   - NON modelises par rapport a la prod : Elo externe et croisement, absences,
     arbitre, multi-sources, drift de cotes (impossible sur un seul snapshot),
     conscience/agents. La calibration bayesienne est simulee en walk-forward
-    avec --calibrate (memes regles que le Calibrator de prod).
+    avec --calibrate (memes regles que le Calibrator de prod, alimentee par
+    les seuls picks emis) ou --calibrate-all (alimentee par TOUTES les
+    predictions du modele, fiabilite intrinseque).
   - Les CSV 2425 et 2526 n'ont pas de colonnes xG (football-data ne les fournit
     qu'a partir de 2627) : xg_weight n'agit que sur les matchs qui ont du xG.
   - Les cotes d'ouverture peuvent etre plus molles que les cotes live de la prod
@@ -77,7 +79,7 @@ from footbot.engine.goals import (build_score_matrix, market_probs_from_matrix,
 from footbot.engine.market import (anchor_prob, canonical_line,
                                    consensus_from_quotes, is_ignored_book)
 from footbot.engine.props import PropsModel
-from footbot.engine.selector import select_best
+from footbot.engine.selector import _model_prob, _props_prob, select_best
 from footbot.engine.strength import TeamProfile, build_profiles
 from footbot.models import Match, MatchStats
 from footbot.normalize import league_label, norm_team
@@ -659,40 +661,63 @@ class WalkForwardCalibrator:
 
 
 def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
-                    devig: str, calibrate: bool = False) -> List[Bet]:
+                    devig: str, calibrate: bool = False,
+                    calibrate_all: bool = False) -> List[Bet]:
     """Rejoue select_best (code de prod inchange) pour un poids d'ancrage donne,
     regle chaque pari sur le score final et calcule les CLV. Avec `calibrate`,
     un WalkForwardCalibrator est passe a select_best (comme le calibrator de
     prod) et alimente apres chaque pari regle avec la proba finalement
     publiee (pick.model_prob) et le hit reel (_hit_of), strictement dans
-    l'ordre des matchs (aucune fuite du futur)."""
+    l'ordre des matchs (aucune fuite du futur).
+
+    Avec `calibrate_all` (implique calibrate), la calibration est alimentee
+    avec TOUTES les predictions du modele pour le match — chaque candidat
+    (market_key, line, outcome) de best_quotes, avec sa proba BRUTE
+    (_model_prob / _props_prob, celle que adjust() recoit avant ancrage et
+    avant calibration) et le hit reel — au lieu des seuls picks emis. C'est
+    la "fiabilite intrinseque" du modele ; le sous-ensemble des picks emis
+    est biaise puisque choisi par le modele lui-meme."""
     min_hist = int(cfg.get("analysis.min_history_matches", 6))
     calib = None
-    if calibrate:
+    if calibrate or calibrate_all:
         calib = WalkForwardCalibrator(
             alpha=float(cfg.get("calibration.alpha", 12.0)),
             min_n=int(cfg.get("calibration.min_n", 4)))
     bets: List[Bet] = []
     for rec in records:
-        if rec.n_home < min_hist or rec.n_away < min_hist:
-            continue                      # select_best renverrait NO-BET (historique)
         rm = rec.rm
-        anchor = None
-        if anchor_weight > 0:
-            anchor = (rm.anchors.get(devig) or {}).get("open")
-        _analysis, pick = select_best(
-            rm.match, None, rec.probs, rec.props, rm.best_quotes, cfg,
-            completeness=1.0, risks=[], missing=[], evidence=[],
-            n_history_home=rec.n_home, n_history_away=rec.n_away,
-            calibrator=calib, odds_hist=None, extra_conf=0.0,
-            market_anchor=anchor, anchor_weight=anchor_weight)
+        pick = None
+        if rec.n_home >= min_hist and rec.n_away >= min_hist:
+            anchor = None
+            if anchor_weight > 0:
+                anchor = (rm.anchors.get(devig) or {}).get("open")
+            _analysis, pick = select_best(
+                rm.match, None, rec.probs, rec.props, rm.best_quotes, cfg,
+                completeness=1.0, risks=[], missing=[], evidence=[],
+                n_history_home=rec.n_home, n_history_away=rec.n_away,
+                calibrator=calib, odds_hist=None, extra_conf=0.0,
+                market_anchor=anchor, anchor_weight=anchor_weight)
+        if calib is not None and calibrate_all:
+            # fiabilite intrinseque : toutes les predictions du match, apres
+            # select_best (donc sans que ce match n'influence sa propre
+            # selection), avant regulation du pick
+            for (mkey, line, outcome) in sorted(rm.best_quotes):
+                p_raw = _model_prob(rec.probs, mkey, line, outcome)
+                if p_raw is None:
+                    p_raw = _props_prob(rec.props, mkey, line, outcome)
+                if p_raw is None:
+                    continue
+                hit = _hit_of(mkey, line, outcome, rm.hg, rm.ag)
+                if hit is None:
+                    continue
+                calib.record(float(p_raw), float(hit), mkey)
         if pick is None:
             continue
         profit = settle_units(pick.market_key, pick.line, pick.outcome,
                               rm.hg, rm.ag, pick.odds)
         if profit is None:
             continue
-        if calib is not None:
+        if calib is not None and not calibrate_all:
             hit = _hit_of(pick.market_key, pick.line, pick.outcome, rm.hg, rm.ag)
             if hit is not None:
                 calib.record(pick.model_prob, float(hit), pick.market_key)
@@ -907,7 +932,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="seuils EV pour le detail ROI par seuil (liste)")
     p.add_argument("--calibrate", action="store_true",
                    help="simuler la calibration bayesienne de prod en walk-forward "
-                        "(Calibrator : alpha=calibration.alpha, min_n=calibration.min_n)")
+                        "(Calibrator : alpha=calibration.alpha, min_n=calibration.min_n ; "
+                        "alimentee par les seuls picks emis, comme la prod)")
+    p.add_argument("--calibrate-all", action="store_true",
+                   help="comme --calibrate, mais la calibration est alimentee par "
+                        "TOUTES les predictions du modele (tous candidats cotes, "
+                        "proba brute avant ancrage) : fiabilite intrinseque")
     p.add_argument("--out", default=None, help="fichier JSON de synthese")
     p.add_argument("--bets-out", default=None, help="fichier JSON des paris detailles")
     p.add_argument("--quiet", action="store_true")
@@ -996,14 +1026,17 @@ def main(argv=None) -> int:
                     for w in args.anchor_weights:
                         metrics = evaluate_1x2(records, w, dv, int(args.min_history))
                         bets = run_select_pass(records, cfg, w, dv,
-                                               calibrate=args.calibrate)
+                                               calibrate=args.calibrate,
+                                               calibrate_all=args.calibrate_all)
                         res = {
                             "half_life_days": hl,
                             "xg_weight": xgw,
                             "elo_weight": ew,
                             "devig": dv,
                             "anchor_weight": w,
-                            "calibrated": bool(args.calibrate),
+                            "calibrated": bool(args.calibrate or args.calibrate_all),
+                            "calibrate_mode": ("all" if args.calibrate_all
+                                               else ("picks" if args.calibrate else None)),
                             "n_records": len(records),
                             "metrics": metrics,
                             "bets": summarize_bets(bets, args.ev_buckets),
@@ -1028,7 +1061,9 @@ def main(argv=None) -> int:
                 "elo_hfa": args.elo_hfa,
                 "elo_min_games": args.elo_min_games,
                 "anchor_weights": args.anchor_weights,
-                "calibrated": bool(args.calibrate),
+                "calibrated": bool(args.calibrate or args.calibrate_all),
+                "calibrate_mode": ("all" if args.calibrate_all
+                                   else ("picks" if args.calibrate else None)),
                 "min_ev": args.min_ev,
                 "min_edge": args.min_edge,
                 "max_edge_plausible": args.max_edge,
@@ -1041,7 +1076,8 @@ def main(argv=None) -> int:
                     "Elo interne modelise en walk-forward (meme regle que la prod, K "
                     "adaptatif, sans Elo externe ni croisement) ; absences, arbitre, "
                     "multi-sources, drift de cotes et agents ne sont pas modelises ; "
-                    "calibration bayesienne simulee seulement avec --calibrate",
+                    "calibration bayesienne simulee seulement avec --calibrate "
+                    "(picks emis) ou --calibrate-all (toutes les predictions)",
                     "completeness fixee a 1.0 (seuils EV/edge/plausibilite/historique reels)",
                     "prix jouable = meilleure cote d'ouverture reelle (pseudo-books exclus) ; "
                     "cloture = reference CLV uniquement",
