@@ -120,9 +120,16 @@ clôture), la ROI à mise plate au seuil EV du sélecteur et le CLV (cote prise 
 meilleure cote de clôture, et vs probabilité fair de clôture). Les CSV sont mis en
 cache dans `data/backtest_cache/` (ignoré par git).
 
-Limites : pas d'Elo externe, d'absences, d'arbitre, de calibration bayésienne, de
-drift de cotes ni d'agents ; les CSV 2425/2526 n'ont pas de xG ; le prix jouable est
-la meilleure cote d'**ouverture** réelle, pas la cote live de la prod.
+Options utiles : `--calibrate` simule en walk-forward le Calibrator bayésien de la prod
+(mêmes règles, alimenté par les seuls picks émis comme en production) ;
+`--calibrate-all` l'alimente avec **toutes** les prédictions du modèle (fiabilité
+intrinsèque) ; `--bets-out` écrit le détail des paris ; `--anchor-weights
+0.25,0.4,0.6,0.8,1.0` balaie l'ancrage marché.
+
+Limites : pas d'Elo externe, d'absences, d'arbitre, de drift de cotes ni d'agents ; la
+calibration bayésienne n'est simulée qu'avec `--calibrate` / `--calibrate-all` ; les
+CSV 2425/2526 n'ont pas de xG ; le prix jouable est la meilleure cote d'**ouverture**
+réelle, pas la cote live de la prod.
 
 ## Limites (transparence)
 
