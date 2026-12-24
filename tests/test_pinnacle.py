@@ -249,3 +249,5 @@ def test_pinnacle_lines_evaluated_by_selector():
     if rec is not None:
         assert rec.market_key in {"1X2", "TOTAL", "AH", "TEAM_TOTAL_HOME", "CORNERS", "BTTS"}
         assert rec.odds >= 1.15
+        # le bookmaker ne doit pas dupliquer la source (Pinnacle, pas 'Pinnacle (pinnacle)')
+        assert rec.bookmaker == "Pinnacle", rec.bookmaker
