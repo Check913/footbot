@@ -9,11 +9,12 @@ from .understat import UnderstatSource
 from .openligadb import OpenLigaDBSource
 from .thesportsdb import TheSportsDBSource
 from .fbref import FbrefSource
+from .news import NewsSource
 
 __all__ = ["SourceAdapter", "SourceRouter", "FdataSource", "EspnSource",
            "SofaSource", "TransfermarktSource", "ClubEloSource",
            "UnderstatSource", "OpenLigaDBSource", "TheSportsDBSource",
-           "FbrefSource"]
+           "FbrefSource", "NewsSource"]
 
 
 def _tuned(cfg, fetcher_factory, name):
@@ -55,4 +56,6 @@ def build_sources(cfg, fetcher_factory, db, log):
         adapters.append(TheSportsDBSource(cfg, _tuned(cfg, fetcher_factory, "thesportsdb"), db, log))
     if cfg.get("sources.fbref.enabled", True):
         adapters.append(FbrefSource(cfg, _tuned(cfg, fetcher_factory, "fbref"), db, log))
+    if cfg.get("sources.news.enabled", True):
+        adapters.append(NewsSource(cfg, _tuned(cfg, fetcher_factory, "news"), db, log))
     return adapters

@@ -92,6 +92,10 @@ class SourceRouter:
     def result(self, match):
         return self._call("fetch_result", match)
 
+    def news(self, match):
+        """Revue de presse rattachee au match (premier adapteur qui repond)."""
+        return self._call("fetch_news", match)
+
     # ---------- unions multi-sources (croisement des plateformes) ----------
     def odds_all(self, match) -> list:
         """Union des cotes de TOUTES les sources saines (pas seulement la 1re) :

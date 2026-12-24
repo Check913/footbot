@@ -6,7 +6,11 @@ Il scrute le monde REEL autour du match :
 - congestion de calendrier (matchs serres sur 10 jours -> rotation probable) ;
 - classements officiels scrapes sur l'API ESPN (cache 24 h, budget borne) :
   un ecart de classement important contre l'equipe soutenue est un signal
-  que le modele purement statistique peut manquer.
+  que le modele purement statistique peut manquer ;
+- revue de presse (flux RSS BBC/Guardian/ESPN/Sky, preuve "news") : une
+  alerte defavorable sur l'equipe soutenue (blessure, suspension, crise)
+  pese CONTRE le pari, une alerte sur l'adversaire pese POUR. Poids bornes :
+  la presse ne declenche jamais un rejet dur a elle seule.
 """
 import re
 from datetime import timedelta
@@ -16,6 +20,12 @@ from ..engine.absences import count_absences
 from .base import AgentFinding, BaseAgent
 
 _ESPN_SLUG = re.compile(r"^[a-z0-9]+\.[a-z0-9.]+$")
+
+
+def _short(text, limit: int = 110) -> str:
+    """Titre de presse tronque proprement pour un libelle de finding."""
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    return t if len(t) <= limit else t[:limit - 1].rstrip() + "…"
 
 
 class ContextAgent(BaseAgent):
@@ -144,6 +154,53 @@ class ContextAgent(BaseAgent):
                              self._w(min(0.6, 0.08 * abs(gap))), scoreable=True,
                              match_id=match.match_id)]
 
+    # ---------- revue de presse (RSS) ----------
+    def _news_findings(self, match, rec, ctx) -> List[AgentFinding]:
+        news = ctx.get("news")
+        if not isinstance(news, dict):
+            return []
+        if rec.outcome not in ("HOME", "AWAY"):
+            return []
+        side = "home" if rec.outcome == "HOME" else "away"
+        other = "away" if side == "home" else "home"
+        sname = match.home if side == "home" else match.away
+        oname = match.away if side == "home" else match.home
+
+        def _items(bucket):
+            # seuls les titres qui NOMMENT l'equipe pesent (une simple mention
+            # dans le resume d'une rubrique ne doit pas declencher de finding)
+            return [x for x in (news.get(bucket) or [])
+                    if isinstance(x, dict) and x.get("in_title", True)]
+
+        sup, opp = _items(side), _items(other)
+        hard = [x for x in sup if x.get("category") == "adverse"
+                and int(x.get("severity") or 0) >= 2]
+        soft = [x for x in sup if x.get("category") == "adverse"
+                and int(x.get("severity") or 0) < 2]
+        out: List[AgentFinding] = []
+        if hard or soft:
+            top = (hard or soft)[0]
+            out.append(AgentFinding(
+                self.name, "news",
+                "Presse : %s — %s" % (sname, _short(top.get("title"))),
+                "against", self._w(min(0.60, 0.28 * len(hard) + 0.15 * len(soft))),
+                scoreable=True, match_id=match.match_id))
+        oadv = [x for x in opp if x.get("category") == "adverse"]
+        if oadv:
+            out.append(AgentFinding(
+                self.name, "news",
+                "Presse : %s — %s" % (oname, _short(oadv[0].get("title"))),
+                "for", self._w(min(0.40, 0.14 * len(oadv))),
+                scoreable=True, match_id=match.match_id))
+        spos = [x for x in sup if x.get("category") == "positive"]
+        if spos:
+            out.append(AgentFinding(
+                self.name, "news",
+                "Presse : %s — %s" % (sname, _short(spos[0].get("title"))),
+                "for", self._w(min(0.20, 0.10 * len(spos))),
+                scoreable=True, match_id=match.match_id))
+        return out
+
     # ---------- entry ----------
     def find(self, match, ctx: Dict) -> List[AgentFinding]:
         rec = ctx.get("rec")
@@ -156,4 +213,8 @@ class ContextAgent(BaseAgent):
             out += self._rank_findings(match, rec, ctx)
         except Exception as e:
             self.log.debug("standings findings : %r", e)
+        try:
+            out += self._news_findings(match, rec, ctx)
+        except Exception as e:
+            self.log.debug("news findings : %r", e)
         return out
