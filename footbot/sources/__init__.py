@@ -10,11 +10,12 @@ from .openligadb import OpenLigaDBSource
 from .thesportsdb import TheSportsDBSource
 from .fbref import FbrefSource
 from .news import NewsSource
+from .pinnacle import PinnacleSource
 
 __all__ = ["SourceAdapter", "SourceRouter", "FdataSource", "EspnSource",
            "SofaSource", "TransfermarktSource", "ClubEloSource",
            "UnderstatSource", "OpenLigaDBSource", "TheSportsDBSource",
-           "FbrefSource", "NewsSource"]
+           "FbrefSource", "NewsSource", "PinnacleSource"]
 
 
 def _tuned(cfg, fetcher_factory, name):
@@ -58,4 +59,7 @@ def build_sources(cfg, fetcher_factory, db, log):
         adapters.append(FbrefSource(cfg, _tuned(cfg, fetcher_factory, "fbref"), db, log))
     if cfg.get("sources.news.enabled", True):
         adapters.append(NewsSource(cfg, _tuned(cfg, fetcher_factory, "news"), db, log))
+    # --- Pinnacle : cotes reelles multi-marches (1X2, totaux, AH, TT, corners, BTTS) ---
+    if cfg.get("sources.pinnacle.enabled", True):
+        adapters.append(PinnacleSource(cfg, _tuned(cfg, fetcher_factory, "pinnacle"), db, log))
     return adapters
