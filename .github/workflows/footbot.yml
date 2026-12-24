@@ -8,7 +8,14 @@ on:
     # /chasse...) -> latence de reponse ~10 min max (+ delai de file GitHub).
     # Les crons GitHub peuvent etre retardees sous charge : c'est normal.
     - cron: "*/10 * * * *"
-  workflow_dispatch: {}       # lancement manuel possible
+  workflow_dispatch:          # lancement manuel possible
+    inputs:
+      simulate_now:
+        # vide = maintenant. Sinon ex. 2026-12-26T09:00:00Z : le cycle est joue
+        # comme a cette date (decouverte + collecte + analyse + push reels).
+        description: "ISO UTC pour simuler une journee de matchs (tests)"
+        required: false
+        default: ""
 
 concurrency:
   group: footbot
@@ -43,6 +50,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FOOTBOT_SIMULATE_NOW: ${{ inputs.simulate_now }}
         run: python main.py ci-once
 
       # Alerte Telegram si le cycle echoue : le user sait immediatement que

@@ -65,14 +65,22 @@ def cmd_ci_once(cfg, log, args):
     Repond aussi aux commandes Telegram en attente : le bot reste joignable h24
     meme quand le PC local est eteint (reponse au prochain passage, <= 30 min)."""
     from footbot.commands import Commands
+    from footbot.models import parse_iso_utc
     _, _, pipeline, bot = build_app(cfg, log, dry_run=False)
+    # Mode simulation (tests) : FOOTBOT_SIMULATE_NOW=2026-12-26T09:00:00Z fait
+    # tourner le cycle comme si l'on etait a cette date (decouverte du jour,
+    # fenetre collecte/analyse, push des recommandations). Envoi Telegram reel.
+    sim_now = parse_iso_utc(os.environ.get("FOOTBOT_SIMULATE_NOW"))
+    if sim_now is not None:
+        log.warning("SIMULATION date : cycle joue au %s (envoi Telegram reel)",
+                    sim_now.isoformat())
     try:
         n_cmd = Commands(cfg, pipeline.db, bot, log).poll()
         if n_cmd:
             log.info("Commandes Telegram traitees (CI) : %d", n_cmd)
     except Exception:
         log.exception("Poll commandes Telegram echoue (le cycle continue)")
-    summary = pipeline.run_cycle()
+    summary = pipeline.run_cycle(now=sim_now)
     pipeline.db.kv_set("force_cycle", None)  # un cycle CI est deja complet
     # reponse a /chasse si demandee entre deux passages (PC eteint)
     req = pipeline.db.kv_get("value_hunt_request")
@@ -87,14 +95,17 @@ def cmd_ci_once(cfg, log, args):
                 summary["chasse"] = "livree"
             except Exception:
                 log.exception("Envoi de la chasse (CI) impossible")
-    # digest quotidien des values : en CI le scheduler ne tourne pas
+    # digest quotidien des values : en CI le scheduler ne tourne pas.
+    # Saute en mode simulation : il ne doit pas consommer le marqueur du jour.
     vh = getattr(pipeline, "valuehunt", None)
-    if vh is not None:
+    if vh is not None and sim_now is None:
         try:
             vh.maybe_digest(bot)
         except Exception:
             log.exception("Digest value impossible (CI)")
-    summary["pushed"] = bot.push_pending()
+    summary["pushed"] = bot.push_pending(now=sim_now)
+    if sim_now is not None:
+        summary["simulate_now"] = sim_now.isoformat()
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
 
 
