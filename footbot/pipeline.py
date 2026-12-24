@@ -421,6 +421,7 @@ class Pipeline:
                 stats[f"xg_rows_{name}"] = n
 
         lineups_hours = float(self.cfg.get("schedule.lineups_window_hours", 6))
+        news_hours = float(self.cfg.get("schedule.news_window_hours", 48))
         for m in matches:
             if self._budget_left <= 0:
                 stats["skipped_budget"] += 1
@@ -445,6 +446,8 @@ class Pipeline:
                     stats["micro"] += 1
                 if self._micro(m, "lineups", self.router.lineups):
                     stats["micro"] += 1
+            if until_ko <= news_hours and self._micro_news(m):
+                stats["micro"] += 1
 
             # historique ESPN par equipe (buts) -> Elo interne + profils ;
             # 1 seule fois par match (marqueur kv), budget dedie par cycle
@@ -544,6 +547,32 @@ class Pipeline:
         value = {k: v[:20] for k, v in data.items()}
         self.ev_store.add(m.match_id, "injuries", label, value,
                           "+".join(sources) or "router")
+        return True
+
+    def _micro_news(self, m: Match) -> bool:
+        """Revue de presse (flux RSS deja en cache TTL -> pas de budget reseau
+        par match) stockee en preuve 'news' pour l'agent Contexte."""
+        marker = f"micro:{m.match_id}:news"
+        last = self.db.kv_get(marker)
+        if last:
+            try:
+                if (now_utc() - datetime.fromisoformat(last)).total_seconds() < 3 * 3600:
+                    return False
+            except Exception:
+                pass
+        data, src = None, None
+        try:
+            data, src = self.router.news(m)
+        except Exception as e:  # une source ne casse jamais le pipeline
+            self.log.debug("news %s : %r", m.match_id, e)
+            data, src = None, None
+        # marqueur pose meme si vide : evite de re-parser les flux en boucle
+        self.db.kv_set(marker, now_utc().isoformat())
+        if not data:
+            return False
+        total = sum(len(v) for v in data.values() if isinstance(v, list))
+        label = f"Revue de presse ({total} titre(s))"
+        self.ev_store.add(m.match_id, "news", label, data, src or "router")
         return True
 
     # ================= analyse =================
@@ -694,7 +723,8 @@ class Pipeline:
                        "odds_hist": odds_hist, "completeness": completeness,
                        "risks": risks, "missing": missing,
                        "n_hist_home": n_h, "n_hist_away": n_a,
-                       "injuries": injuries, "now": now,
+                       "injuries": injuries, "news": self._latest_news(m.match_id),
+                       "now": now,
                        "quotes_fetched_at": self.db.quotes_fetched_at(m.match_id)}
                 try:
                     rec, consc_info = self.team.review(m, rec, ctx)
@@ -860,6 +890,13 @@ class Pipeline:
         """Derniere preuve 'injuries' du match (evidence_for : plus recent d'abord)."""
         for e in self.db.evidence_for(match_id):
             if e.get("kind") == "injuries" and isinstance(e.get("value"), dict):
+                return e["value"]
+        return None
+
+    def _latest_news(self, match_id: str) -> Optional[dict]:
+        """Derniere preuve 'news' du match (titres + alertes presse)."""
+        for e in self.db.evidence_for(match_id):
+            if e.get("kind") == "news" and isinstance(e.get("value"), dict):
                 return e["value"]
         return None
 

@@ -40,6 +40,7 @@ DEFAULTS = {
             "ol_event": 30 * 60,
             "tsdb_day": 30 * 60,
             "fbref_sched": 12 * 3600,
+            "news_rss": 15 * 60,
             "generic": 30 * 60,
         },
     },
@@ -66,7 +67,8 @@ DEFAULTS = {
         },
         "understat": {
             "enabled": True,
-            "leagues": ["epl", "la_liga", "bundesliga", "serie_a", "ligue_1"],
+            # codes exacts attendus par understat.com/league/<code>/<saison>
+            "leagues": ["EPL", "La_liga", "Bundesliga", "Serie_A", "Ligue_1"],
             "timeout_s": 25,
             "retries": 3,
         },
@@ -96,6 +98,20 @@ DEFAULTS = {
             "comps": ["9", "12", "20", "11", "13"],   # EPL, LaLiga, BUN, SerieA, L1
             "timeout_s": 25,
             "retries": 3,
+        },
+        # --- veille presse (RSS/Atom syndiques, robots.txt respecte) ---
+        "news": {
+            "enabled": True,
+            "feeds": [
+                {"name": "bbc_sport", "url": "https://feeds.bbci.co.uk/sport/football/rss.xml"},
+                {"name": "guardian", "url": "https://www.theguardian.com/football/rss"},
+                {"name": "espn_soccer", "url": "https://www.espn.com/espn/rss/soccer/news"},
+                {"name": "skysports", "url": "https://www.skysports.com/rss/12040"},
+            ],
+            "max_items": 6,        # titres retenus par equipe
+            "max_age_days": 10,    # fraicheur maximale d'un titre
+            "timeout_s": 15,
+            "min_interval_s": 1.0,
         },
     },
     "analysis": {
@@ -168,6 +184,7 @@ DEFAULTS = {
         "analyze_window_hours": 30,  # on analyse les matchs a < 30h
         "send_window_hours": 12,     # envoi si KO dans < 12h
         "lineups_window_hours": 6,   # rafraichissement compos/absences dans les 6h
+        "news_window_hours": 48,     # revue de presse des matchs a < 48h
         "results_cron": "23:45",
         # MODE VEILLE par defaut : aucun push Telegram des recommandations.
         # Mesure walk-forward (11 divisions, 4 054 paris) : ROI -9.2%, CLV -1.8%,
