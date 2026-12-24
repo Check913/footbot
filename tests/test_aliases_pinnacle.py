@@ -48,6 +48,10 @@ PAIRS = [
     ("Rizespor", "Caykur Rizespor"),
     ("Corum", "Corum Belediyespor"),
     ("Buyuksehyr", "Istanbul Basaksehir"),
+    # bel.1 : noms ESPN vs Pinnacle (verifies le 24/12/2026 sur le snapshot Pinnacle)
+    ("Royal Charleroi SC", "Charleroi"),
+    ("OH Leuven", "Oud-Heverlee Leuven"),
+    ("Waasland-Beveren", "Beveren"),
 ]
 
 
