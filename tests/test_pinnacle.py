@@ -180,3 +180,72 @@ def test_pinnacle_enabled_in_default_config():
     assert cfg.get("sources.pinnacle.enabled") is True
     assert cfg.get("http.ttl.pin_markets", 0) > 0
     assert cfg.get("http.ttl.pin_matchups", 0) > 0
+
+
+def test_pinnacle_lines_evaluated_by_selector():
+    """Les lignes Pinnacle (TOTAL/AH/TT 2.5-3.5/CORNERS 9-11/BTTS) entrent
+    dans le selecteur sans erreur et sont bien evaluees (aucune cote inventee)."""
+    from types import SimpleNamespace
+    from footbot.engine.goals import build_score_matrix, market_probs_from_matrix
+    from footbot.engine.props import PropsModel
+    from footbot.engine.selector import select_best
+
+    s = _src()
+    rel = RELATED + [
+        {"id": 104, "type": "special", "units": "Regular", "parentId": 100,
+         "special": {"category": "Team Props", "description": "Both Teams To Score?"},
+         "participants": [{"id": 7, "name": "Yes"}, {"id": 8, "name": "No"}]},
+    ]
+    mk = MARKETS + [
+        {"matchupId": 101, "type": "total", "period": 0, "status": "open",
+         "prices": [{"designation": "over", "points": 10.5, "price": 105},
+                    {"designation": "under", "points": 10.5, "price": -125}]},
+        {"matchupId": 100, "type": "spread", "period": 0, "status": "open",
+         "prices": [{"designation": "home", "points": 1.25, "price": 180},
+                    {"designation": "away", "points": -1.25, "price": -220}]},
+        {"matchupId": 100, "type": "team_total", "period": 0, "status": "open", "side": "home",
+         "prices": [{"designation": "over", "points": 2.5, "price": 110},
+                    {"designation": "under", "points": 2.5, "price": -130}]},
+        {"matchupId": 100, "type": "total", "period": 0, "status": "open",
+         "prices": [{"designation": "over", "points": 3.0, "price": -110},
+                    {"designation": "under", "points": 3.0, "price": -110}]},
+    ]
+    qs = s.quotes_from_payload("m:1", MAIN_ID, rel, mk)
+    best = {}
+    for q in qs:
+        cur = best.get((q.market_key, q.line, q.outcome))
+        if cur is None or q.decimal_odds > cur["odds"]:
+            best[(q.market_key, q.line, q.outcome)] = {
+                "odds": q.decimal_odds, "bookmaker": q.bookmaker, "source": q.source}
+    matrix = build_score_matrix(1.55, 1.25, rho=-0.05)
+    total_lines = sorted({l for (k, l, o) in best if k == "TOTAL" and l is not None})
+    ah_lines = sorted({l for (k, l, o) in best if k == "AH" and l is not None} |
+                      {-l for (k, l, o) in best if k == "AH" and l is not None})
+    probs = market_probs_from_matrix(matrix, total_lines=total_lines, ah_lines=ah_lines)
+    prof = SimpleNamespace(corners_for=6.0, corners_against=4.0,
+                           shots_for=12.0, shots_against=10.0,
+                           sot_for=4.0, sot_against=3.0,
+                           yellows=2.0, reds=0.1)
+    props = PropsModel(prof, prof, referee=None)
+    match = Match(match_id="m:1", source="fdata",
+                  kickoff_utc=datetime(2026, 12, 26, 17, 30, tzinfo=timezone.utc),
+                  home="Hull City", away="Liverpool", home_norm="hull city",
+                  away_norm="liverpool", league="E0")
+    cfg = Config("absent.json")
+    analysis, rec = select_best(match, matrix, probs, props, best, cfg,
+                                completeness=0.9, risks=[], missing=[], evidence=[],
+                                n_history_home=14, n_history_away=14)
+    keys = {e.market_key for e in analysis.markets}
+    assert {"1X2", "TOTAL", "AH", "TEAM_TOTAL_HOME", "CORNERS", "BTTS"} <= keys
+    assert any(e.market_key == "TEAM_TOTAL_HOME" and e.line == 2.5 for e in analysis.markets)
+    assert any(e.market_key == "AH" and e.line == 1.25 for e in analysis.markets)
+    assert any(e.market_key == "CORNERS" and e.line == 10.5 for e in analysis.markets)
+    assert any(e.market_key == "TOTAL" and e.line == 3.0 for e in analysis.markets)
+    # le handicap exterieur est lu avec la ligne miroir (perspective domicile)
+    ev_away = [e for e in analysis.markets if e.market_key == "AH" and e.line == -1.25
+               and e.outcome == "AWAY"]
+    assert ev_away and ev_away[0].model_prob is not None and 0.0 < ev_away[0].model_prob < 1.0
+    # pas de crash et coherence : recommandation eventuelle bien formee
+    if rec is not None:
+        assert rec.market_key in {"1X2", "TOTAL", "AH", "TEAM_TOTAL_HOME", "CORNERS", "BTTS"}
+        assert rec.odds >= 1.15
