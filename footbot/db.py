@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS sent_messages (
   PRIMARY KEY (match_id, market_key)
 );
 CREATE TABLE IF NOT EXISTS outcomes (
-  match_id TEXT PRIMARY KEY, home_goals REAL, away_goals REAL, recorded_at TEXT
+  match_id TEXT PRIMARY KEY, home_goals REAL, away_goals REAL, recorded_at TEXT,
+  stats TEXT
 );
 CREATE TABLE IF NOT EXISTS source_health (
   source TEXT PRIMARY KEY, ok INTEGER, err INTEGER, last_ok TEXT, last_err TEXT,
@@ -121,6 +122,9 @@ class DB:
             self._conn.execute("ALTER TABLE recommendations ADD COLUMN closing_odds REAL")
         if "clv" not in cols:
             self._conn.execute("ALTER TABLE recommendations ADD COLUMN clv REAL")
+        ocols = {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}
+        if "stats" not in ocols:
+            self._conn.execute("ALTER TABLE outcomes ADD COLUMN stats TEXT")
 
     # ---------- generiques ----------
     def exec(self, sql: str, params: Tuple = ()) -> None:
@@ -183,12 +187,30 @@ class DB:
         return n
 
     def best_quotes(self, match_id: str) -> Dict[Tuple[str, Optional[float], str], Dict]:
-        """Meilleure cote (max decimal) par (market_key, line, outcome)."""
+        """Meilleure cote REELLEMENT JOUABLE (max decimal) par (market_key, line,
+        outcome). Les pseudo-books agreges (Max/Avg/Marathon) et les cotes de
+        cloture sont exclus AVANT le max : ce ne sont pas des prix disponibles
+        a la prise, et les laisser gagner faussait l'EV, l'edge, la diversite de
+        bookmakers comptee par le selecteur et la cote affichee."""
+        from .engine.market import is_ignored_book
         rows = self.query(
-            """SELECT market_key, line, outcome, MAX(decimal_odds) AS odds, bookmaker, source
-               FROM quotes WHERE match_id=? GROUP BY market_key, line, outcome""",
-            (match_id,))
-        return {(r["market_key"], r["line"], r["outcome"]): dict(r) for r in rows}
+            """SELECT market_key, line, outcome, decimal_odds, bookmaker, source
+               FROM quotes WHERE match_id=?""", (match_id,))
+        out: Dict[Tuple[str, Optional[float], str], Dict] = {}
+        for r in rows:
+            try:
+                odds = float(r["decimal_odds"] or 0)
+            except (TypeError, ValueError):
+                continue
+            if odds <= 1.0 or is_ignored_book(r["bookmaker"] or ""):
+                continue
+            key = (r["market_key"], r["line"], r["outcome"])
+            cur = out.get(key)
+            if cur is None or odds > float(cur["odds"]):
+                out[key] = {"market_key": r["market_key"], "line": r["line"],
+                            "outcome": r["outcome"], "odds": odds,
+                            "bookmaker": r["bookmaker"], "source": r["source"]}
+        return out
 
     def all_quotes(self, match_id: str) -> List[Dict]:
         """Dernière cote par (marché, ligne, issue, bookmaker) — base du
@@ -319,9 +341,27 @@ class DB:
         self.exec("INSERT OR REPLACE INTO sent_messages VALUES (?,?,?,?)",
                   (match_id, market_key, str(message_id), _now_iso()))
 
-    def save_outcome(self, match_id: str, hg: float, ag: float) -> None:
-        self.exec("INSERT OR REPLACE INTO outcomes VALUES (?,?,?,?)",
-                  (match_id, hg, ag, _now_iso()))
+    def save_outcome(self, match_id: str, hg: float, ag: float,
+                     stats: Optional[dict] = None) -> None:
+        """Enregistre le resultat. `stats` : compteurs secondaires optionnels
+        (corners_home/away, yellows_home/away, shots_home/away, sot_home/away)
+        qui permettent de regler CORNERS / CARDS_Y / SHOTS / SHOTS_OT."""
+        st = json.dumps(stats, ensure_ascii=False, sort_keys=True) if stats else None
+        self.exec(
+            "INSERT OR REPLACE INTO outcomes (match_id, home_goals, away_goals, "
+            "recorded_at, stats) VALUES (?,?,?,?,?)",
+            (match_id, hg, ag, _now_iso(), st))
+
+    def outcome_stats(self, match_id: str) -> Optional[dict]:
+        """Compteurs secondaires persistes pour ce match (dict) ou None."""
+        rows = self.query("SELECT stats FROM outcomes WHERE match_id=?", (match_id,))
+        if not rows or not rows[0]["stats"]:
+            return None
+        try:
+            d = json.loads(rows[0]["stats"])
+        except Exception:
+            return None
+        return d if isinstance(d, dict) and d else None
 
     # ---------- corrections manuelles (bouton Telegram / /corriger) ----------
     def set_result_override(self, match_id: str, hg: float, ag: float,

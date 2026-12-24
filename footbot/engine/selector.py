@@ -5,7 +5,7 @@ compare tous les scénarios, retient la MEILLEURE option (EV max) ou refuse
 from typing import Dict, List, Optional, Tuple
 
 from ..models import Analysis, MarketEval, Quote
-from .market import anchor_prob, canonical_line
+from .market import anchor_prob, canonical_line, is_ignored_book
 
 OUTCOME_KEYS = {"1X2": ("HOME", "DRAW", "AWAY"),
                 "TOTAL": ("OVER", "UNDER"),
@@ -101,10 +101,14 @@ def _drift_factor(odds_hist, market_key: str, line, outcome: str):
     """Tendance du marche pour UNE selection : (variation de cote en %, nb points).
     > 0 = la cote s'allonge (le marche s'ecarte de notre lecture) ; < 0 = elle se
     resserre (le marche confirme). None si pas assez d'historique. Serie par
-    bookmaker (jamais de melange de bookmakers dans une meme serie)."""
+    bookmaker (jamais de melange de bookmakers dans une meme serie).
+    Les pseudo-books (Max/Avg/Marathon) et cotes de cloture sont ignores :
+    leur 'serie' est un agregat, pas un prix reel qui bouge."""
     try:
         rows = []
         for r in (odds_hist or []):
+            if is_ignored_book(r.get("bookmaker") or ""):
+                continue
             if r.get("market_key") != market_key or r.get("outcome") != outcome:
                 continue
             rl = r.get("line")

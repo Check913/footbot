@@ -214,7 +214,7 @@ class FdataSource(SourceAdapter):
         # Handicap asiatique : ligne AHh (ouverture) et AHCh (cloture), cotes
         # *AHH/*AHA (ouverture) et *CAHH/*CAHA (cloture). Les DEUX passes sont
         # lues : la cloture porte le suffixe (cloture) -> exclue du consensus
-        # live (engine.market._is_ignored_book) mais exploitee par le CLV.
+        # live (engine.market.is_ignored_book) mais exploitee par le CLV.
         # (L'ancien `break` apres AHh rendait AHCh et les cotes de cloture
         #  inaccessibles, et melangeait cloture et ouverture sous le meme book.)
         for line_col, closing in (("AHh", False), ("AHCh", True)):
@@ -373,5 +373,15 @@ class FdataSource(SourceAdapter):
                     # cotes de cloture : reference du CLV (avant le calcul,
                     # results_update appelle _record_clv juste apres le resultat)
                     self._save_closing_quotes(match.match_id, row)
-                    return {"home_goals": hg, "away_goals": ag}
+                    out = {"home_goals": hg, "away_goals": ag}
+                    # compteurs secondaires du CSV : reglent CORNERS / CARDS_Y /
+                    # SHOTS / SHOTS_OT ; une colonne absente n'est pas inventee
+                    for key, col in (("corners_home", "HC"), ("corners_away", "AC"),
+                                     ("yellows_home", "HY"), ("yellows_away", "AY"),
+                                     ("shots_home", "HS"), ("shots_away", "AS"),
+                                     ("sot_home", "HST"), ("sot_away", "AST")):
+                        v = _to_count(row.get(col))
+                        if v is not None:
+                            out[key] = v
+                    return out
         return None

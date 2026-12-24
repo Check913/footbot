@@ -158,7 +158,10 @@ def canonical_line(market_key: str, line, outcome: str):
     return round(v, 2)
 
 
-def _is_ignored_book(name: str) -> bool:
+def is_ignored_book(name: str) -> bool:
+    """Vrai pour un prix NON jouable : pseudo-book agrege (Max/Avg/Marathon),
+    cote de cloture ((cloture)/(closing)), ou bookmaker vide. Ces lignes ne
+    doivent jamais servir de cote de reference (EV, drift, meilleure cote)."""
     n = (name or "").strip().lower()
     if not n:
         return True
@@ -182,7 +185,7 @@ def consensus_from_quotes(quotes: Iterable[dict], method: str = "power",
         if not mkey or not outcome or mkey not in OUTCOMES:
             continue
         books_key = q.get("bookmaker") or "?"
-        if _is_ignored_book(books_key):
+        if is_ignored_book(books_key):
             continue
         try:
             odds = float(q.get("decimal_odds") or 0)

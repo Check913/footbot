@@ -12,7 +12,7 @@
   pensait AVANT le match a ce qui s'est passe, et s'ajuste a chaque fois.
 """
 import json
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .conscience import Conscience
 from .context import ContextAgent
@@ -98,8 +98,11 @@ class AgentTeam:
         return rec, rec.conscience
 
     # ================= apprentissage apres match =================
-    def learn_from_result(self, match_id: str, hg: float, ag: float) -> int:
-        """Confronte chaque verdict non evalue de CE match au resultat reel."""
+    def learn_from_result(self, match_id: str, hg: float, ag: float,
+                          stats: Optional[dict] = None) -> int:
+        """Confronte chaque verdict non evalue de CE match au resultat reel.
+        `stats` : compteurs secondaires (corners, cartons, tirs) pour regler
+        aussi les verdicts CORNERS / CARDS_Y / SHOTS / SHOTS_OT."""
         try:
             from ..pipeline import _hit_of   # import local : evite la circularite
         except Exception:
@@ -120,7 +123,8 @@ class AgentTeam:
                 self.db.mark_verdict_scored(match_id, v["market_key"])
                 continue
             hit = _hit_of(payload.get("market_key") or v["market_key"],
-                          payload.get("line"), outcome, float(hg), float(ag))
+                          payload.get("line"), outcome, float(hg), float(ag),
+                          stats=stats)
             if hit is None:
                 self.db.mark_verdict_scored(match_id, v["market_key"])
                 continue

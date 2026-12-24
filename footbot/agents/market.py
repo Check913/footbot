@@ -12,6 +12,7 @@
 """
 from typing import Dict, List
 
+from ..engine.market import is_ignored_book
 from .base import AgentFinding, BaseAgent
 
 SIBLINGS = {
@@ -63,26 +64,15 @@ class MarketAgent(BaseAgent):
                             scoreable=True, match_id=match.match_id))
 
         # --- drift des cotes sur le pari retenu (odds_history, ancien -> recent) ---
+        # Une seule serie d'un bookmaker REEL : les pseudo-books (Max/Avg) et
+        # les cotes de cloture sont exclus, et deux books ne sont jamais
+        # melanges dans la meme serie (l'ecart entre books n'est pas un
+        # mouvement de marche). Meme calcul que le selecteur (_drift_factor).
         hist = ctx.get("odds_hist") or []
-        pts = []
-        for r in hist:
-            try:
-                if r.get("market_key") != rec.market_key or r.get("outcome") != rec.outcome:
-                    continue
-                rl = r.get("line")
-                if (rl is None) != (rec.line is None):
-                    continue
-                if rec.line is not None and abs(float(rl) - float(rec.line)) > 1e-9:
-                    continue
-                odds = float(r.get("decimal_odds") or 0)
-                if odds > 1.001:
-                    pts.append((str(r.get("fetched_at") or ""), odds))
-            except Exception:
-                continue
-        if len(pts) >= 2:
-            pts.sort(key=lambda t: t[0])
-            o0, o1 = pts[0][1], pts[-1][1]
-            chg = (o1 - o0) / o0
+        from ..engine.selector import _drift_factor
+        drift = _drift_factor(hist, rec.market_key, rec.line, rec.outcome) if hist else None
+        if drift is not None:
+            chg, _npts = drift
             if chg <= -0.05:
                 out.append(AgentFinding(
                     self.name, "drift",
@@ -154,19 +144,22 @@ class MarketAgent(BaseAgent):
                 pass
 
         # --- line-shopping : meilleure cote vs moyenne des bookmakers ---
+        # Seuls les bookmakers REELS comptent : un pseudo-book (Max/Avg) ou une
+        # cote de cloture fausserait la moyenne et la comparaison.
         try:
             if rec.line is None:
                 rows = self.db.query(
-                    "SELECT decimal_odds FROM quotes WHERE match_id=? AND market_key=? "
-                    "AND outcome=? AND line IS NULL",
+                    "SELECT decimal_odds, bookmaker FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? AND line IS NULL",
                     (match.match_id, rec.market_key, rec.outcome))
             else:
                 rows = self.db.query(
-                    "SELECT decimal_odds FROM quotes WHERE match_id=? AND market_key=? "
-                    "AND outcome=? AND line=?",
+                    "SELECT decimal_odds, bookmaker FROM quotes WHERE match_id=? "
+                    "AND market_key=? AND outcome=? AND line=?",
                     (match.match_id, rec.market_key, rec.outcome, float(rec.line)))
             vals = [float(r["decimal_odds"]) for r in rows
-                    if r["decimal_odds"] and float(r["decimal_odds"]) > 1.001]
+                    if r["decimal_odds"] and float(r["decimal_odds"]) > 1.001
+                    and not is_ignored_book(r["bookmaker"] or "")]
             if len(vals) >= 3:
                 best, avg = max(vals), sum(vals) / len(vals)
                 if avg > 0 and best / avg > 1.06:
