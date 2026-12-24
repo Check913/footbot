@@ -250,6 +250,10 @@ class TelegramBot:
 
     # ---------------- push ----------------
     def push_pending(self, now: Optional[datetime] = None) -> int:
+        if not bool(self.cfg.get("schedule.push_recommendations", False)):
+            # mode veille : le pipeline analyse/stocke/classe/calibre toujours,
+            # mais aucun pari n'est pousse sur Telegram (pas d'edge mesure).
+            return 0
         now = now or datetime.now(timezone.utc)
         hours = float(self.cfg.get("schedule.send_window_hours", 12))
         rows = self.db.query(
