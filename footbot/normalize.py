@@ -129,6 +129,8 @@ ALIASES = {
     "antwerp": "royal antwerp", "kortrijk": "kv kortrijk",
     "st truiden": "sint truidense", "waregem": "zulte waregem",
     "westerlo": "kvc westerlo",
+    "royal charleroi": "charleroi", "oh leuven": "oud heverlee leuven",
+    "waasland beveren": "beveren",
     # Pays-Bas
     "cambuur": "cambuur leeuwarden", "den haag": "ado den haag",
     "for sittard": "fortuna sittard", "zwolle": "pec zwolle",
