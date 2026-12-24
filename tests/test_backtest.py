@@ -15,8 +15,9 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tools.backtest import (_logloss_brier, make_cfg, parse_row_match,
-                            run_model_pass, settle_units)
+from tools.backtest import (WalkForwardCalibrator, _logloss_brier, make_cfg,
+                            parse_row_match, run_model_pass, run_select_pass,
+                            settle_units)
 
 
 # ---------------------------------------------------------------------------
@@ -180,3 +181,50 @@ def test_logloss_brier_reference_values():
     assert br == pytest.approx(0.375)
     # liste vide -> (None, None, 0)
     assert _logloss_brier([]) == (None, None, 0)
+
+
+# ---------------------------------------------------------------------------
+# calibration bayesienne simulee (--calibrate) : memes regles que la prod
+# ---------------------------------------------------------------------------
+def test_walk_forward_calibrator_formula_and_min_n():
+    c = WalkForwardCalibrator(alpha=12.0, min_n=4)
+    # sous min_n, la probabilite est inchangee
+    for _ in range(3):
+        c.record(0.5, 0.0, "1X2")
+    assert c.adjust(0.5, "1X2") == pytest.approx(0.5)
+    c.record(0.5, 0.0, "1X2")   # n=4, hits=0
+    # (hits + alpha*p) / (n + alpha) = (0 + 6) / 16
+    assert c.adjust(0.5, "1X2") == pytest.approx(0.375)
+    # un bucket non alimente reste intact (borne a 0.99)
+    assert c.adjust(0.85, "1X2") == pytest.approx(0.85)
+    assert c.adjust(0.995, "1X2") == pytest.approx(0.99)
+
+
+def test_walk_forward_calibrator_market_fallback_to_global():
+    c = WalkForwardCalibrator(alpha=12.0, min_n=4)
+    for _ in range(4):
+        c.record(0.5, 0.0)          # global bucket 5 : n=4, hits=0
+    c.record(0.5, 1.0, "TOTAL")     # marche TOTAL : n=1 < 4, global -> n=5 hits=1
+    # marche insuffisant -> repli sur le bucket global (n=5, hits=1)
+    assert c.adjust(0.5, "TOTAL") == pytest.approx((1 + 12 * 0.5) / 17.0)
+    for _ in range(3):
+        c.record(0.5, 1.0, "TOTAL")  # TOTAL : n=4, hits=4 -> il prime
+    assert c.adjust(0.5, "TOTAL") == pytest.approx((4 + 12 * 0.5) / 16.0)
+
+
+def test_run_select_pass_wires_the_walk_forward_calibrator(monkeypatch):
+    ds = _dataset()
+    cfg = make_cfg({"min_history_matches": 0})
+    records = run_model_pass(ds, {"2526"}, 0.65, 0.0, cfg, elo_weight=0.4)
+    seen = []
+
+    def fake_select_best(*args, **kwargs):
+        seen.append(kwargs.get("calibrator"))
+        return None, None
+
+    monkeypatch.setattr("tools.backtest.select_best", fake_select_best)
+    assert run_select_pass(records, cfg, 0.0, "power", calibrate=True) == []
+    assert seen and all(c is not None for c in seen)
+    seen.clear()
+    assert run_select_pass(records, cfg, 0.0, "power") == []
+    assert seen and all(c is None for c in seen)

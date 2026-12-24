@@ -37,8 +37,9 @@ Principes (alignes sur la production) :
 
 Limites assumees (documentees dans le JSON) :
   - NON modelises par rapport a la prod : Elo externe et croisement, absences,
-    arbitre, calibration bayesienne, multi-sources, drift de cotes
-    (impossible sur un seul snapshot), conscience/agents.
+    arbitre, multi-sources, drift de cotes (impossible sur un seul snapshot),
+    conscience/agents. La calibration bayesienne est simulee en walk-forward
+    avec --calibrate (memes regles que le Calibrator de prod).
   - Les CSV 2425 et 2526 n'ont pas de colonnes xG (football-data ne les fournit
     qu'a partir de 2627) : xg_weight n'agit que sur les matchs qui ont du xG.
   - Les cotes d'ouverture peuvent etre plus molles que les cotes live de la prod
@@ -80,7 +81,8 @@ from footbot.engine.selector import select_best
 from footbot.engine.strength import TeamProfile, build_profiles
 from footbot.models import Match, MatchStats
 from footbot.normalize import league_label, norm_team
-from footbot.pipeline import _blend_elo, _lambdas, _league_of, league_means
+from footbot.pipeline import (_blend_elo, _hit_of, _lambdas, _league_of,
+                              league_means)
 from footbot.sources.fdata import (BASE, FdataSource, _to_count, _to_xg,
                                    kickoff_utc, parse_fdata_date, season_code)
 
@@ -606,11 +608,70 @@ class Bet:
     clv_fair: Optional[float]
 
 
+class WalkForwardCalibrator:
+    """Calibration bayesienne Beta-Binomial EN MEMOIRE, memes regles que
+    footbot.engine.calibration.Calibrator de production : bucket = int(p*10)
+    borne a 0..9, par marche avec repli sur le bucket global quand
+    l'echantillon du marche < min_n, adjust(p) = (hits + alpha*p) / (n + alpha)
+    (inchangé si n < min_n). Sert a simuler en walk-forward l'effet de la
+    calibration de prod dans le backtest (--calibrate)."""
+
+    def __init__(self, alpha: float = 12.0, min_n: int = 4):
+        self.alpha = float(alpha)
+        self.min_n = int(min_n)
+        self._global: Dict[int, List[float]] = {}
+        self._market: Dict[Tuple[str, int], List[float]] = {}
+
+    @staticmethod
+    def bin_of(p: float) -> int:
+        return min(9, max(0, int(float(p) * 10)))
+
+    def _get(self, b: int, market: Optional[str] = None):
+        if market is not None:
+            v = self._market.get((market, b))
+            if v:
+                return (v[0], v[1])
+        v = self._global.get(b)
+        return (v[0], v[1]) if v else None
+
+    def adjust(self, p: float, market: Optional[str] = None) -> float:
+        p = min(0.99, max(0.01, float(p)))
+        b = self.bin_of(p)
+        st = self._get(b, market)
+        if market is not None and st is not None and st[0] < self.min_n:
+            g = self._get(b)
+            if g is not None and g[0] > st[0]:
+                st = g
+        if st is None or st[0] < self.min_n:
+            return p
+        n, hits = st
+        return min(0.99, max(0.01, (hits + self.alpha * p) / (n + self.alpha)))
+
+    def record(self, p: float, hit: float, market: Optional[str] = None) -> None:
+        b = self.bin_of(p)
+        cell = self._global.setdefault(b, [0, 0.0])
+        cell[0] += 1
+        cell[1] += float(hit)
+        if market is not None:
+            cell = self._market.setdefault((market, b), [0, 0.0])
+            cell[0] += 1
+            cell[1] += float(hit)
+
+
 def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
-                    devig: str) -> List[Bet]:
+                    devig: str, calibrate: bool = False) -> List[Bet]:
     """Rejoue select_best (code de prod inchange) pour un poids d'ancrage donne,
-    regle chaque pari sur le score final et calcule les CLV."""
+    regle chaque pari sur le score final et calcule les CLV. Avec `calibrate`,
+    un WalkForwardCalibrator est passe a select_best (comme le calibrator de
+    prod) et alimente apres chaque pari regle avec la proba finalement
+    publiee (pick.model_prob) et le hit reel (_hit_of), strictement dans
+    l'ordre des matchs (aucune fuite du futur)."""
     min_hist = int(cfg.get("analysis.min_history_matches", 6))
+    calib = None
+    if calibrate:
+        calib = WalkForwardCalibrator(
+            alpha=float(cfg.get("calibration.alpha", 12.0)),
+            min_n=int(cfg.get("calibration.min_n", 4)))
     bets: List[Bet] = []
     for rec in records:
         if rec.n_home < min_hist or rec.n_away < min_hist:
@@ -623,7 +684,7 @@ def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
             rm.match, None, rec.probs, rec.props, rm.best_quotes, cfg,
             completeness=1.0, risks=[], missing=[], evidence=[],
             n_history_home=rec.n_home, n_history_away=rec.n_away,
-            calibrator=None, odds_hist=None, extra_conf=0.0,
+            calibrator=calib, odds_hist=None, extra_conf=0.0,
             market_anchor=anchor, anchor_weight=anchor_weight)
         if pick is None:
             continue
@@ -631,6 +692,10 @@ def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
                               rm.hg, rm.ag, pick.odds)
         if profit is None:
             continue
+        if calib is not None:
+            hit = _hit_of(pick.market_key, pick.line, pick.outcome, rm.hg, rm.ag)
+            if hit is not None:
+                calib.record(pick.model_prob, float(hit), pick.market_key)
         line_r = round(float(pick.line), 2) if pick.line is not None else None
         close_best = rm.closing_best.get((pick.market_key, line_r, pick.outcome))
         clv_price = (pick.odds / close_best - 1.0) if (close_best and close_best > 1.0) else None
@@ -840,6 +905,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    default=int(DEFAULTS["analysis"]["min_history_matches"]))
     p.add_argument("--ev-buckets", default="0.03,0.05,0.08",
                    help="seuils EV pour le detail ROI par seuil (liste)")
+    p.add_argument("--calibrate", action="store_true",
+                   help="simuler la calibration bayesienne de prod en walk-forward "
+                        "(Calibrator : alpha=calibration.alpha, min_n=calibration.min_n)")
     p.add_argument("--out", default=None, help="fichier JSON de synthese")
     p.add_argument("--bets-out", default=None, help="fichier JSON des paris detailles")
     p.add_argument("--quiet", action="store_true")
@@ -927,13 +995,15 @@ def main(argv=None) -> int:
                 for dv in args.devig:
                     for w in args.anchor_weights:
                         metrics = evaluate_1x2(records, w, dv, int(args.min_history))
-                        bets = run_select_pass(records, cfg, w, dv)
+                        bets = run_select_pass(records, cfg, w, dv,
+                                               calibrate=args.calibrate)
                         res = {
                             "half_life_days": hl,
                             "xg_weight": xgw,
                             "elo_weight": ew,
                             "devig": dv,
                             "anchor_weight": w,
+                            "calibrated": bool(args.calibrate),
                             "n_records": len(records),
                             "metrics": metrics,
                             "bets": summarize_bets(bets, args.ev_buckets),
@@ -958,6 +1028,7 @@ def main(argv=None) -> int:
                 "elo_hfa": args.elo_hfa,
                 "elo_min_games": args.elo_min_games,
                 "anchor_weights": args.anchor_weights,
+                "calibrated": bool(args.calibrate),
                 "min_ev": args.min_ev,
                 "min_edge": args.min_edge,
                 "max_edge_plausible": args.max_edge,
@@ -969,8 +1040,8 @@ def main(argv=None) -> int:
                 "limitations": [
                     "Elo interne modelise en walk-forward (meme regle que la prod, K "
                     "adaptatif, sans Elo externe ni croisement) ; absences, arbitre, "
-                    "calibration bayesienne, multi-sources, drift de cotes et agents "
-                    "ne sont pas modelises",
+                    "multi-sources, drift de cotes et agents ne sont pas modelises ; "
+                    "calibration bayesienne simulee seulement avec --calibrate",
                     "completeness fixee a 1.0 (seuils EV/edge/plausibilite/historique reels)",
                     "prix jouable = meilleure cote d'ouverture reelle (pseudo-books exclus) ; "
                     "cloture = reference CLV uniquement",
