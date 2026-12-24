@@ -228,3 +228,58 @@ def test_run_select_pass_wires_the_walk_forward_calibrator(monkeypatch):
     seen.clear()
     assert run_select_pass(records, cfg, 0.0, "power") == []
     assert seen and all(c is None for c in seen)
+
+
+def _dataset_with_quotes():
+    """Meme calendrier que _dataset(), avec des cotes 1X2 reelles (B365) pour
+    que best_quotes contienne des candidats a calibrer."""
+    rows = [
+        ("01/08/2025", "Alpha FC", "Beta FC", 2, 0),
+        ("01/08/2025", "Gamma FC", "Delta FC", 1, 1),
+        ("08/08/2025", "Alpha FC", "Gamma FC", 0, 1),
+        ("08/08/2025", "Beta FC", "Delta FC", 2, 1),
+        ("15/08/2025", "Alpha FC", "Delta FC", 1, 0),
+        ("15/08/2025", "Beta FC", "Gamma FC", 0, 2),
+        ("22/08/2025", "Gamma FC", "Beta FC", 1, 0),
+        ("22/08/2025", "Delta FC", "Alpha FC", 1, 1),
+    ]
+    out = []
+    for day, h, a, hg, ag in rows:
+        row = {"Date": day, "Time": "20:00", "HomeTeam": h, "AwayTeam": a,
+               "FTHG": str(hg), "FTAG": str(ag), "Div": "E0",
+               "HS": "10", "AS": "8", "HST": "4", "AST": "3",
+               "HC": "5", "AC": "4", "HY": "2", "AY": "1", "HR": "0", "AR": "0",
+               "B365H": "2.10", "B365D": "3.40", "B365A": "3.60"}
+        rm = parse_row_match(row, "E0", "2526", devigs=("power",))
+        assert rm is not None and rm.best_quotes
+        out.append(rm)
+    out.sort(key=lambda r: (r.day, r.div, r.home_norm, r.away_norm))
+    return out
+
+
+def test_run_select_pass_calibrate_all_feeds_every_candidate(monkeypatch):
+    ds = _dataset_with_quotes()
+    cfg = make_cfg({"min_history_matches": 0})
+    records = run_model_pass(ds, {"2526"}, 0.65, 0.0, cfg, elo_weight=0.4)
+    counts = []
+
+    def fake_select_best(*args, **kwargs):
+        cal = kwargs.get("calibrator")
+        counts.append(sum(v[0] for v in cal._global.values()) if cal else -1)
+        return None, None
+
+    monkeypatch.setattr("tools.backtest.select_best", fake_select_best)
+    assert run_select_pass(records, cfg, 0.0, "power", calibrate=True,
+                           calibrate_all=True) == []
+    assert len(counts) == len(records) and counts[0] == 0
+    # chaque match ajoute ses 3 candidats 1X2 (HOME/DRAW/AWAY)
+    assert counts == [3 * i for i in range(len(records))]
+    # calibrate_all implique a lui seul le calibrateur
+    counts.clear()
+    run_select_pass(records, cfg, 0.0, "power", calibrate_all=True)
+    assert counts and all(c >= 0 for c in counts) and counts[-1] > 0
+    # en mode picks, aucun candidat non choisi n'est enregistre (select_best
+    # ne renvoyant rien, le calibrateur reste vide)
+    counts.clear()
+    run_select_pass(records, cfg, 0.0, "power", calibrate=True)
+    assert counts and all(c == 0 for c in counts)
