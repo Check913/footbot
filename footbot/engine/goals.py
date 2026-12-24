@@ -169,13 +169,14 @@ def p_team_total(m: List[List[float]], side: str, line: float) -> Dict[str, floa
 def market_probs_from_matrix(m: List[List[float]],
                              total_lines=(1.5, 2.5, 3.5),
                              ah_lines=(-2.0, -1.5, -1.0, -0.75, -0.5, -0.25, 0.0,
-                                       0.25, 0.5, 0.75, 1.0, 1.5, 2.0)) -> Dict:
+                                       0.25, 0.5, 0.75, 1.0, 1.5, 2.0),
+                             team_total_lines=(0.5, 1.5, 2.5, 3.5)) -> Dict:
     out = {
         "1X2": p_1x2(m),
         "BTTS": p_btts(m),
         "TOTAL": {ln: p_total_outcome(m, ln) for ln in total_lines},
-        "TEAM_TOTAL_HOME": {ln: p_team_total(m, "HOME", ln) for ln in (0.5, 1.5)},
-        "TEAM_TOTAL_AWAY": {ln: p_team_total(m, "AWAY", ln) for ln in (0.5, 1.5)},
+        "TEAM_TOTAL_HOME": {ln: p_team_total(m, "HOME", ln) for ln in team_total_lines},
+        "TEAM_TOTAL_AWAY": {ln: p_team_total(m, "AWAY", ln) for ln in team_total_lines},
         "AH": {ln: p_ah_outcome(m, ln) for ln in ah_lines},
     }
     return out

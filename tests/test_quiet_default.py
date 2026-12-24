@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Mode veille par defaut : aucun pari pousse, digest value coupe, pipeline intact."""
+"""Mode actif par defaut : push des recommandations + digest quotidien,
+desactivables via config (retour possible en mode veille)."""
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -13,12 +14,12 @@ from footbot.telegram import TelegramBot
 from footbot.agents.valuehunt import ValueHunt
 
 
-def _cfg(tmp_path, monkeypatch, enabled=False):
+def _cfg(tmp_path, monkeypatch, enabled=None):
     monkeypatch.chdir(tmp_path)          # aucun config.json local
     cfg = Config(str(tmp_path / "absent.json"))
-    if enabled:
-        cfg._d["schedule"]["push_recommendations"] = True
-        cfg._d["value"]["digest_enabled"] = True
+    if enabled is not None:
+        cfg._d["schedule"]["push_recommendations"] = bool(enabled)
+        cfg._d["value"]["digest_enabled"] = bool(enabled)
     return cfg
 
 
@@ -46,26 +47,14 @@ def _seed(db, now):
     return ko
 
 
-def test_defaults_are_watch_mode(tmp_path, monkeypatch):
+def test_defaults_are_active(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path, monkeypatch)
-    assert cfg.get("schedule.push_recommendations") is False
-    assert cfg.get("value.digest_enabled") is False
+    assert cfg.get("schedule.push_recommendations") is True
+    assert cfg.get("value.digest_enabled") is True
 
 
-def test_push_blocked_by_default(tmp_path, monkeypatch):
+def test_push_sends_by_default(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path, monkeypatch)
-    db = DB(str(tmp_path / "db.sqlite3"))
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    _seed(db, now)
-    bot = TelegramBot(cfg, db, _Log())
-    called = []
-    bot.send = lambda *a, **k: called.append(1) or 42
-    assert bot.push_pending(now=now) == 0
-    assert called == []
-
-
-def test_push_sends_when_opted_in(tmp_path, monkeypatch):
-    cfg = _cfg(tmp_path, monkeypatch, enabled=True)
     db = DB(str(tmp_path / "db.sqlite3"))
     now = datetime.now(timezone.utc).replace(microsecond=0)
     _seed(db, now)
@@ -76,14 +65,45 @@ def test_push_sends_when_opted_in(tmp_path, monkeypatch):
     assert len(called) == 1
 
 
-def test_value_digest_disabled_by_default(tmp_path, monkeypatch):
+def test_push_can_be_disabled(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, monkeypatch, enabled=False)
+    db = DB(str(tmp_path / "db.sqlite3"))
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    _seed(db, now)
+    bot = TelegramBot(cfg, db, _Log())
+    called = []
+    bot.send = lambda *a, **k: called.append(1) or 42
+    assert bot.push_pending(now=now) == 0
+    assert called == []
+
+
+def test_value_digest_sends_by_default(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path, monkeypatch)
+    db = DB(str(tmp_path / "db.sqlite3"))
+    vh = ValueHunt(cfg, db, _Log())
+    sent = []
+
+    class _Bot:
+        def send(self, *a, **k):
+            sent.append(1)
+            return 42
+
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    assert vh.maybe_digest(_Bot(), now=now) is True
+    assert len(sent) == 1
+    # anti-doublon : un seul digest par jour
+    assert vh.maybe_digest(_Bot(), now=now) is False
+    assert len(sent) == 1
+
+
+def test_value_digest_can_be_disabled(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, monkeypatch, enabled=False)
     db = DB(str(tmp_path / "db.sqlite3"))
     vh = ValueHunt(cfg, db, _Log())
 
     class _Bot:
         def send(self, *a, **k):
-            raise AssertionError("aucun digest ne doit partir en mode veille")
+            raise AssertionError("aucun digest ne doit partir quand c'est desactive")
 
     now = datetime.now(timezone.utc).replace(hour=12, minute=0)
     assert vh.maybe_digest(_Bot(), now=now) is False

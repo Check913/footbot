@@ -41,6 +41,9 @@ DEFAULTS = {
             "tsdb_day": 30 * 60,
             "fbref_sched": 12 * 3600,
             "news_rss": 15 * 60,
+            "pin_leagues": 6 * 3600,
+            "pin_matchups": 10 * 60,
+            "pin_markets": 5 * 60,
             "generic": 30 * 60,
         },
     },
@@ -113,6 +116,15 @@ DEFAULTS = {
             "timeout_s": 15,
             "min_interval_s": 1.0,
         },
+        # --- Pinnacle (API guest publique) : cotes reelles multi-marches ---
+        # 1X2 + TOTAL (toutes lignes, quarts inclus) + AH (toutes lignes) +
+        # totaux equipe 0.5-3.5 + CORNERS (total corners) + BTTS.
+        "pinnacle": {
+            "enabled": True,
+            "api_key": "",            # vide -> cle publique "guest" du front Pinnacle
+            "timeout_s": 20,
+            "min_interval_s": 0.6,     # API JSON rapide (pas du scraping HTML)
+        },
     },
     "analysis": {
         "min_edge": 0.04,            # avantage min model_prob - implied
@@ -157,7 +169,7 @@ DEFAULTS = {
     "value": {
         "vstrong_edge": 0.07,        # edge min pour badge VALUE FORTE
         "vstrong_score": 65,         # value_score min pour badge VALUE FORTE
-        "digest_enabled": False,     # digest quotidien Telegram des values : desactive par defaut (mode veille, cf. schedule.push_recommendations)
+        "digest_enabled": True,      # digest quotidien Telegram : envoie chaque jour le resultat des analyses (values, conscience, agents)
         "digest_cron": "11:30",      # heure locale d'envoi du digest
         "digest_top": 6,             # nb de values dans le digest
         "focus_top": 5,              # nb de matchs prioritaires dans la collecte
@@ -186,13 +198,13 @@ DEFAULTS = {
         "lineups_window_hours": 6,   # rafraichissement compos/absences dans les 6h
         "news_window_hours": 48,     # revue de presse des matchs a < 48h
         "results_cron": "23:45",
-        # MODE VEILLE par defaut : aucun push Telegram des recommandations.
-        # Mesure walk-forward (11 divisions, 4 054 paris) : ROI -9.2%, CLV -1.8%,
-        # surconfiance -10.7 pts, EV anti-predictif -> pas d'edge. Le pipeline
-        # continue d'analyser, stocker, calibrer et calculer le CLV (donnees
-        # pour chercher un vrai signal) mais ne pousse plus de paris.
-        # Repasser en true pour re-activer les alertes de paris.
-        "push_recommendations": False,
+        # MODE ACTIF (depuis le 24/12/2026) : les recommandations issues de
+        # l'analyse sont poussees sur Telegram (et le digest quotidien envoie
+        # le resultat des analyses). Rappel de transparence : la mesure
+        # walk-forward (11 divisions, 4 054 paris) reste negative (ROI -9.2%,
+        # CLV -1.8%, pas d'edge confirme) -> les mises restent indicatives.
+        # Repasser a false pour revenir en mode veille (aucun envoi de pari).
+        "push_recommendations": True,
     },
     "limits": {
         "respect_robots": True,
