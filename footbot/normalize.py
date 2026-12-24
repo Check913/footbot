@@ -112,6 +112,33 @@ ALIASES = {
     "newells old boys": "newells old boys", "inter miami": "inter miami",
     "seattle sounders": "seattle sounders", "columbus crew": "columbus crew",
     "atlanta utd": "atlanta utd", "la galaxy": "la galaxy",
+    # --- alias noms abreges football-data <-> noms complets Pinnacle/ESPN ---
+    # Angleterre
+    "hull": "hull city", "ipswich": "ipswich town",
+    "nott m forest": "nottingham forest",
+    "birmingham": "birmingham city", "bolton": "bolton wanderers",
+    "charlton": "charlton athletic", "lincoln": "lincoln city",
+    "preston": "preston north end", "stoke": "stoke city",
+    # Allemagne
+    "ein frankfurt": "francfort",
+    # Espagne
+    "ath madrid": "atletico madrid", "celta": "celta vigo",
+    "la coruna": "deportivo la coruna", "santander": "racing santander",
+    "sociedad": "real sociedad", "vallecano": "rayo vallecano",
+    # Belgique
+    "antwerp": "royal antwerp", "kortrijk": "kv kortrijk",
+    "st truiden": "sint truidense", "waregem": "zulte waregem",
+    "westerlo": "kvc westerlo",
+    # Pays-Bas
+    "cambuur": "cambuur leeuwarden", "den haag": "ado den haag",
+    "for sittard": "fortuna sittard", "zwolle": "pec zwolle",
+    "nijmegen": "nec",
+    # Portugal
+    "sp lisbon": "sporting lisbonne", "sp braga": "braga",
+    "estrela": "estrela da amadora", "nacional": "nacional da madeira",
+    # Turquie
+    "rizespor": "caykur rizespor", "corum": "corum belediyespor",
+    "buyuksehyr": "istanbul basaksehir",
 }
 
 _STRIP = re.compile(r"[^a-z0-9 ]+")
