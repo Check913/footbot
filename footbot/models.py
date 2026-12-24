@@ -9,6 +9,24 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def parse_iso_utc(s: Optional[str]) -> Optional[datetime]:
+    """'2026-12-26T09:00:00Z' / '...+02:00' / '2026-12-26T09:00' -> datetime UTC.
+
+    None si vide ou invalide (aucune exception) : utilise par le mode simulation
+    du cycle CI (FOOTBOT_SIMULATE_NOW) pour rejouer une journee de matchs.
+    """
+    t = (s or "").strip()
+    if not t:
+        return None
+    try:
+        dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 @dataclass
 class Match:
     match_id: str                      # id primaire (ex "fdata:E0#2026-11-27#arsenal#chelsea")
