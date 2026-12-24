@@ -324,7 +324,9 @@ def select_best(match, matrix, probs: Dict, props_model, best_quotes: Dict,
         market_key=best.market_key, selection=best.selection, line=best.line,
         odds=best.best_quote.decimal_odds, model_prob=best.model_prob,
         edge=best.edge, ev=best.ev, confidence=conf, stake_units=stake,
-        bookmaker=f"{best.best_quote.bookmaker} ({best.best_quote.source})",
+        bookmaker=(best.best_quote.bookmaker
+                   if str(best.best_quote.source or "").lower() in str(best.best_quote.bookmaker or "").lower()
+                   else f"{best.best_quote.bookmaker} ({best.best_quote.source})"),
         outcome=best.outcome,
         alternates=[{"selection": e.selection, "odds": e.best_quote.decimal_odds,
                      "ev": round(e.ev, 4), "prob": round(e.model_prob, 4)}

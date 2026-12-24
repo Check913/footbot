@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from ..models import Match, MatchStats, Quote, utcnow
-from ..normalize import norm_team
+from ..normalize import league_label, norm_team
 from .base import SourceAdapter
 
 BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
@@ -103,7 +103,8 @@ class EspnSource(SourceAdapter):
                     m = Match(match_id=f"espn:{ev.get('id')}", source=self.name,
                               kickoff_utc=ko, home=hname, away=aname,
                               home_norm=hn, away_norm=an, league=slug,
-                              league_label=((ev.get("season") or {}).get("slug") or ""),
+                              league_label=(league_label(slug)
+                                            or ((ev.get("season") or {}).get("slug") or "")),
                               status=st,
                               alt_ids={self.name: str(ev.get("id"))})
                     htid = str(((home.get("team") or {}).get("id")) or "")
