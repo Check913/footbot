@@ -159,7 +159,7 @@ class ValueHunt:
 
     # ---------- gate quotidien ----------
     def maybe_digest(self, bot, now: Optional[datetime] = None) -> bool:
-        if not bool(self.cfg.get("value.digest_enabled", True)):
+        if not bool(self.cfg.get("value.digest_enabled", False)):
             return False
         now = now or utcnow()
         loc = now.astimezone(self.tz)

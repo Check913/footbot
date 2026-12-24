@@ -131,6 +131,17 @@ calibration bayésienne n'est simulée qu'avec `--calibrate` / `--calibrate-all`
 CSV 2425/2526 n'ont pas de xG ; le prix jouable est la meilleure cote d'**ouverture**
 réelle, pas la cote live de la prod.
 
+## Mode veille par défaut (pas d'envoi de paris)
+
+Depuis l'audit walk-forward (11 divisions, 4 054 paris : ROI −9.2 %, CLV −1.8 %,
+surconfiance −10.7 pts, EV anti-prédictif — voir `AUDIT_footbot_perfection.md`), le bot
+ne pousse **plus de recommandations de paris** sur Telegram par défaut :
+`schedule.push_recommendations` = `false` et `value.digest_enabled` = `false`.
+Le pipeline continue d'analyser, stocker, calibrer et calculer le CLV (données toujours
+consultables via `/recs`, `/stats`, `/today`).
+Pour réactiver les alertes : `{"schedule": {"push_recommendations": true}, "value":
+{"digest_enabled": true}}` dans `config.json`.
+
 ## Limites (transparence)
 
 - Les absences/compositions dépendent surtout de Sofascore, souvent bloqué (403) hors

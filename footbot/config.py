@@ -141,7 +141,7 @@ DEFAULTS = {
     "value": {
         "vstrong_edge": 0.07,        # edge min pour badge VALUE FORTE
         "vstrong_score": 65,         # value_score min pour badge VALUE FORTE
-        "digest_enabled": True,      # digest quotidien Telegram des meilleures values
+        "digest_enabled": False,     # digest quotidien Telegram des values : desactive par defaut (mode veille, cf. schedule.push_recommendations)
         "digest_cron": "11:30",      # heure locale d'envoi du digest
         "digest_top": 6,             # nb de values dans le digest
         "focus_top": 5,              # nb de matchs prioritaires dans la collecte
@@ -169,6 +169,13 @@ DEFAULTS = {
         "send_window_hours": 12,     # envoi si KO dans < 12h
         "lineups_window_hours": 6,   # rafraichissement compos/absences dans les 6h
         "results_cron": "23:45",
+        # MODE VEILLE par defaut : aucun push Telegram des recommandations.
+        # Mesure walk-forward (11 divisions, 4 054 paris) : ROI -9.2%, CLV -1.8%,
+        # surconfiance -10.7 pts, EV anti-predictif -> pas d'edge. Le pipeline
+        # continue d'analyser, stocker, calibrer et calculer le CLV (donnees
+        # pour chercher un vrai signal) mais ne pousse plus de paris.
+        # Repasser en true pour re-activer les alertes de paris.
+        "push_recommendations": False,
     },
     "limits": {
         "respect_robots": True,
