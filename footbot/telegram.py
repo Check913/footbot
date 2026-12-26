@@ -301,6 +301,67 @@ class TelegramBot:
             sent += 1
         return sent
 
+    # ---------------- combiné du jour (cote >= 10, gates stricts) ----------------
+    def build_combo_message(self, combo) -> str:
+        e = html.escape
+        lines = [
+            f"🎟️ <b>COMBINÉ DU JOUR</b> — cote <b>{combo.odds:.2f}</b>",
+            f"🎯 Probabilité modèle <b>{combo.model_prob:.1%}</b> | "
+            f"EV <b>{self._pct(combo.ev)}</b> | Edge <b>{self._pct(combo.edge)}</b>",
+            f"💰 Mise conseillée : <b>{combo.stake_units:.2f}</b> unité(s) "
+            f"(Kelly 10% plafonné, max 0.5 u)",
+            "",
+            f"<b>{len(combo.legs)} jambes :</b>",
+        ]
+        for i, leg in enumerate(combo.legs, 1):
+            lines.append(
+                f"{i}. ⚽ <b>{e(leg.match_label)}</b> — {e(leg.league or 'Ligue inconnue')} "
+                f"— 🕐 {self._fmt_ko(leg.kickoff_utc)}")
+            lines.append(
+                f"   🎯 {e(leg.selection)} @ <b>{leg.odds:.2f}</b>"
+                + (f" ({e(leg.bookmaker)})" if leg.bookmaker else ""))
+            consc = (f" | Conscience {leg.value_score:.0f}/100"
+                     if leg.value_score else "")
+            lines.append(
+                f"   Modèle {leg.model_prob:.1%} | EV {self._pct(leg.ev)} | "
+                f"Confiance {leg.confidence:.0%}{consc}")
+        lines += ["",
+                  "<i>Combiné à forte variance (cote ≥ 10) : uniquement des analyses "
+                  "confirmées par la conscience et passées à l'audit. Mise plafonnée. "
+                  "Jeu responsable — ceci est une analyse, pas un conseil financier.</i>"]
+        return "\n".join(lines)
+
+    def push_combo(self, now: Optional[datetime] = None) -> int:
+        """Envoie le combiné du jour (1 seul par date locale, jamais forcé).
+        Retourne 1 si un message a été envoyé, 0 sinon."""
+        if not bool(self.cfg.get("schedule.push_recommendations", False)):
+            return 0
+        if not bool(self.cfg.get("combo.enabled", True)):
+            return 0
+        if not bool(self.cfg.get("combo.push_enabled", True)):
+            return 0
+        now = now or datetime.now(timezone.utc)
+        day_key = f"combo:{now.astimezone(self.tz).date().isoformat()}"
+        if self.db.sent(day_key, "COMBO"):
+            return 0
+        from .engine.combo import build_combo
+        try:
+            combo = build_combo(self.db, self.cfg, self.log, now=now)
+        except Exception:
+            self.log.exception("Combo : construction impossible")
+            return 0
+        if combo is None:
+            return 0
+        text = self.build_combo_message(combo)
+        mid = self.send(text)
+        if mid is None:
+            return 0
+        self.db.mark_sent(day_key, "COMBO", mid)
+        self.log.info("Combo envoye : %d jambes, cote %.2f, proba %.1f%%, EV %+.1f%% (msg=%s)",
+                      len(combo.legs), combo.odds, combo.model_prob * 100,
+                      combo.ev * 100, mid)
+        return 1
+
     def _labels_from_db(self, r) -> "tuple[str, str]":
         row = self.db.query("SELECT home, away, league_label FROM matches WHERE match_id=?",
                             (r["match_id"],))

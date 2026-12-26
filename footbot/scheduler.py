@@ -119,6 +119,8 @@ class Scheduler:
 
         # push (rapide, mais isole quand meme)
         await loop.run_in_executor(self._pool, self._safe, "push", self.bot.push_pending)
+        # combiné du jour (cote >= 10, gates stricts, 1 seul par date locale)
+        await loop.run_in_executor(self._pool, self._safe, "push-combo", self.bot.push_combo)
 
     def _safe(self, label, fn, *a, **kw):
         try:
