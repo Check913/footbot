@@ -158,7 +158,10 @@ DEFAULTS = {
         "drift_min_points": 6,       # nb de points de cote pour croire au drift
         "drift_suspect_change": 0.15,  # cotes s'allongeant de 15%+ -> marche suspect
         # ancrage marché : shrinkage de la proba modele vers le consensus fair (de-vig)
-        "market_anchor_weight": 0.25,   # 0 = modele seul ; 1 = marche seul
+        "anchor_enabled": True,
+        "sharp_books": ["pinnacle"],    # books de reference (no-vig), par priorite
+        "sharp_anchor_weight": 0.35,    # poids de l'ancre Pinnacle no-vig (prioritaire)
+        "market_anchor_weight": 0.25,   # repli : 0 = modele seul ; 1 = marche seul
         "market_anchor_min_books": 1,   # nb mini de books complets pour un consensus
         "devig_method": "power",        # proportional | power | shin
         # décroissance temporelle des profils d'equipe (0 = tous les matchs pesent pareil)
@@ -201,12 +204,41 @@ DEFAULTS = {
         "max_leg_odds": 3.50,
         "min_leg_confidence": 0.70,
         "min_ev": 0.05,              # EV conjointe minimale
+        "max_ev": 0.80,              # EV conjointe > 80% = surconfiance, on refuse
         "min_prob": 0.08,            # proba conjointe minimale (≥ 8%)
         "min_kickoff_hours": 1.0,    # pas de jambe qui commence dans < 1h
         "window_hours": 36.0,        # jambes dans les 36h
         "kelly_fraction": 0.10,
         "max_stake_units": 0.5,
         "push_enabled": True,        # envoi Telegram du combiné du jour
+    },
+    # --- integrite : detection de matchs suspects (score 0..100, additif) ---
+    # "lire entre les cotes" : signaux observables uniquement, jamais d'accusation.
+    "integrity": {
+        "enabled": True,
+        "block_score": 60.0,         # >= : match ecarte (aucune reco, aucun combine)
+        "warn_score": 35.0,          # >= : avertissement dans les risques de la reco
+        "watch_leagues": [
+            "u17", "u18", "u19", "u20", "u21", "u23", "youth", "juniors",
+            "reserve", "reserves", "friendly", "friendlies", "amical", "amicaux",
+            "women", "feminin", "féminin", "femenino", "femminile",
+            "liga 3", "serie d", "regionalliga", "oberliga", "eccellenza",
+            "tercera", "preferente", "primera rfef", "primera federacion",
+            "national league", "ii liga", "iii liga", "vysshaya", "pershaya",
+            "k league 2", "j3 league", "usl league", "nisa",
+        ],
+        "w_league": 25.0,           # championnat a risque (jeunes/reserves/obscur)
+        "w_thin": 15.0,             # marche mince (pas de book sharp ou couverture < 3)
+        "w_margin": 10.0,           # marge 1X2 du book sharp anormale
+        "margin_max": 0.09,
+        "w_divergence": 20.0,       # desaccord inter-books 1X2
+        "divergence_pts": 0.04,
+        "w_bad_odds": 20.0,         # cotes hors bornes (<=1.01, >=1000, NaN)
+        "w_fav_drift": 30.0,        # cote du favori qui s'allonge (argent contre)
+        "fav_drift_min": 0.08,
+        "fav_min_points": 2,
+        "w_steam": 20.0,            # proba fair consensus qui se retourne
+        "steam_pts": 0.04,
     },
     "falsifier": {
         "max_quote_age_h": 48,       # cote plus vieille que X h -> non fiable
