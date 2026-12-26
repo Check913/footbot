@@ -16,10 +16,11 @@ from zoneinfo import ZoneInfo
 
 from .engine.elo import compute_elos, load_elos, store_elos, supremacy
 from .engine.goals import build_score_matrix, market_probs_from_matrix
-from .engine.market import consensus_from_quotes
 from .engine.props import PropsModel
 from .engine.selector import select_best
 from .engine.audit import audit_recommendation
+from .engine.sharp import (assess_integrity, integrity_payload,
+                           integrity_summary, select_anchor)
 from .engine.strength import TeamProfile, build_profiles
 from .engine.absences import absence_factors, count_absences
 from .engine.calibration import Calibrator
@@ -675,18 +676,19 @@ class Pipeline:
             # et la matrice est indexee par le handicap DOMICILE.
             ah_lines = sorted(set(quoted_ah) | {-l for l in quoted_ah}
                               | {-1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0})
-            # --- ancrage marché : consensus fair-prob de-vigué multi-books ---
-            anchor_weight = float(self.cfg.get("analysis.market_anchor_weight", 0.25))
-            market_anchor = None
-            if anchor_weight > 0:
-                try:
-                    market_anchor = consensus_from_quotes(
-                        self.db.all_quotes(m.match_id),
-                        method=str(self.cfg.get("analysis.devig_method", "power")),
-                        min_books=int(self.cfg.get("analysis.market_anchor_min_books", 1)))
-                except Exception as e:
-                    self.log.debug("market_anchor %s : %r", m.match_id, e)
-                    market_anchor = None
+            # --- ancrage du modele : prix "sharp" Pinnacle no-vig en priorite
+            # (poids 0.35), repli consensus multi-books (0.25) sans Pinnacle.
+            # Le modele ne peut plus s'ecarter du prix sharp que d'une fraction
+            # bornee -> moins d'EV fantomes.
+            all_q = self.db.all_quotes(m.match_id)
+            try:
+                anch = select_anchor(all_q, self.cfg)
+            except Exception as e:
+                self.log.debug("select_anchor %s : %r", m.match_id, e)
+                anch = {"anchor": None, "weight": 0.0, "source": None,
+                        "sharp_book": None}
+            market_anchor = anch.get("anchor")
+            anchor_weight = float(anch.get("weight") or 0.0)
             probs = market_probs_from_matrix(matrix, total_lines=total_lines, ah_lines=ah_lines)
             props = PropsModel(home_p, away_p,
                                referee=self.db.referee("fdata", m.referee or ""),
@@ -709,6 +711,36 @@ class Pipeline:
                     source="clubelo", match_id=m.match_id))
 
             odds_hist = self.db.odds_history_for(m.match_id)
+            # --- integrite : lecture "entre les cotes" (score 0..100).
+            # >= block_score : match ecarte (aucune reco, aucun combine).
+            # >= warn_score  : signalement dans les risques de la reco.
+            try:
+                integ = assess_integrity(all_q, odds_hist, league=m.league,
+                                         league_label=m.league_label,
+                                         cfg=self.cfg)
+            except Exception as e:
+                self.log.debug("integrite %s : %r", m.match_id, e)
+                integ = {"score": 0.0, "level": "faible", "blocked": False,
+                        "warn": False, "signals": []}
+            if integ.get("blocked"):
+                stats["blocked_integrity"] = stats.get("blocked_integrity", 0) + 1
+                self.log.warning("INTEGRITE %s bloque (score %.0f) : %s",
+                                 m.match_id, integ.get("score") or 0.0,
+                                 integrity_summary(integ))
+                risks = list(risks) + [
+                    "INTEGRITE %.0f/100 : %s" % (integ.get("score") or 0.0,
+                                                  integrity_summary(integ))]
+            elif integ.get("warn"):
+                risks = list(risks) + [
+                    "Integrite a verifier (%.0f/100) : %s"
+                    % (integ.get("score") or 0.0, integrity_summary(integ))]
+            if integ.get("signals"):
+                evidence = list(evidence) + [Evidence(
+                    kind="integrity",
+                    label="Integrite des cotes (score %.0f/100)"
+                          % (integ.get("score") or 0.0),
+                    value=integrity_payload(integ), source="sharp",
+                    match_id=m.match_id)]
             extra_conf = corroboration_bonus(self._injuries_source_count(m.match_id))
             analysis, rec = select_best(
                 m, matrix, probs, props, best_quotes, self.cfg, completeness,
@@ -717,6 +749,9 @@ class Pipeline:
                 calibrator=calib, odds_hist=odds_hist, extra_conf=extra_conf,
                 market_anchor=market_anchor, anchor_weight=anchor_weight)
             stats["analyzed"] += 1
+            if rec is not None and integ.get("blocked"):
+                analysis.no_bet_reason = "integrite: " + integrity_summary(integ)
+                rec = None
             consc_info = None
             if rec is not None and self.team is not None:
                 # --- conscience : examen multi-agents AVANT toute publication ---
@@ -763,6 +798,9 @@ class Pipeline:
                 "completeness": completeness, "missing": missing,
                 "no_bet_reason": analysis.no_bet_reason,
                 "conscience": consc_info,
+                "integrity": integrity_payload(integ),
+                "anchor": {"source": anch.get("source"),
+                           "weight": anchor_weight},
                 "markets": [{"market": e.market_key, "line": e.line,
                              "selection": e.selection, "prob": round(e.model_prob, 4),
                              "ev": (round(e.ev, 4) if e.ev is not None else None),

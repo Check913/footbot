@@ -244,6 +244,14 @@ class TelegramBot:
                 elif ev.kind == "odds":
                     v = ev.value
                     out.append("Bookmakers repérés : " + e(", ".join(v.get("bookmakers", []))))
+                elif ev.kind == "integrity":
+                    v = ev.value or {}
+                    sig = "; ".join(str(s.get("detail") or "")
+                                    for s in (v.get("signals") or [])[:3])
+                    out.append(
+                        f"Intégrité cotes : score {v.get('score')}/100 "
+                        f"({e(str(v.get('level') or ''))})"
+                        + (f" — {e(sig)}" if sig else " — aucun signal"))
             except Exception:
                 continue
         return out[:8]

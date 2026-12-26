@@ -188,12 +188,21 @@ class EspnSource(SourceAdapter):
                     if odds and odds > 1.0 and line is not None:
                         quotes.append(Quote(match.match_id, "TOTAL", line, out_key, odds,
                                             prov, self.name, fetched_at=now))
-                # Handicap (pointSpread soccer = AH buts, perspective domicile)
+                # Handicap (pointSpread soccer = AH buts). ESPN expose DEJA le
+                # handicap de CHAQUE equipe (verifie live le 26/12/2026 sur
+                # eng.2 : Stoke a Bristol City -> home line=+0.5, away line=-0.5).
+                # Convention footbot : la ligne portee par la cote = handicap de
+                # l'equipe pariee -> on stocke la ligne TELLE QUELLE pour HOME
+                # et AWAY. Ne JAMAIS appliquer de sign=-1 ici : l'ancien code
+                # inversait les handicaps AWAY (away -0.5 stocke +0.5), ce qui
+                # rattachait les cotes a la mauvaise ligne et fabriquait des
+                # valeurs fantomes (ex. Middlesbrough +0.5 @2.10 pour une cote
+                # DraftKings qui portait en fait sur away -0.5).
                 ps = o.get("pointSpread") or {}
-                for out_key, sub, sign in (("HOME", "home", 1.0), ("AWAY", "away", -1.0)):
+                for out_key, sub in (("HOME", "home"), ("AWAY", "away")):
                     pline, odds = _pick(ps.get(sub) or {})
                     if odds and odds > 1.0 and pline is not None:
-                        quotes.append(Quote(match.match_id, "AH", sign * pline, out_key, odds,
+                        quotes.append(Quote(match.match_id, "AH", pline, out_key, odds,
                                             prov, self.name, fetched_at=now))
         return quotes
 

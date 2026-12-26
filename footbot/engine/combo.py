@@ -178,6 +178,10 @@ def select_combo(legs: List[ComboLeg], cfg, now: Optional[datetime] = None) -> O
     max_odds = _f(cfg, "max_odds", 60.0)
     min_prob = _f(cfg, "min_prob", 0.08)
     min_ev = _f(cfg, "min_ev", 0.05)
+    # Plafond d'EV : une EV conjointe aberrante (ex. +145%) = signal que les
+    # probabilites du modele sont surconfiantes, pas une aubaine. Au-dela de
+    # combo.max_ev on refuse le combine plutot que d'envoyer un pari "trop beau".
+    max_ev = _f(cfg, "max_ev", 0.80)
 
     best = None
     best_key = None
@@ -186,7 +190,7 @@ def select_combo(legs: List[ComboLeg], cfg, now: Optional[datetime] = None) -> O
             odds, prob, ev, edge = combo_metrics(list(combo))
             if odds < min_odds or odds > max_odds:
                 continue
-            if prob < min_prob or ev < min_ev:
+            if prob < min_prob or ev < min_ev or ev > max_ev:
                 continue
             key = (round(prob, 9), round(ev, 9))
             if best_key is None or key > best_key:

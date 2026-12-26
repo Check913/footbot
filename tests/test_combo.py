@@ -142,3 +142,24 @@ def test_build_combo_refuses_when_no_strong_leg(tmp_path):
                 (mid, "AH", 0.0, "Home %d handicap +0.0" % i, 2.4, 0.47,
                  0.0533, 0.128, 0.80, 0.4, json.dumps(payload), ko))
     assert build_combo(db, cfg, log=None, now=NOW) is None
+
+
+def test_select_combo_refuses_ev_above_ceiling(tmp_path):
+    """EV conjointe aberrante (> combo.max_ev 0.80) = probabilites du modele
+    surconfiantes : on refuse le combine plutot que d'envoyer un pari trop beau."""
+    cfg = Config("absent.json")
+    legs = [
+        _leg(match_id="m:%d" % i, odds=2.90, model_prob=0.47, ev=0.363,
+             edge=0.47 - 1.0 / 2.90)
+        for i in (1, 2, 3)
+    ]
+    odds, prob, ev, edge = combo_metrics(legs)
+    assert ev > 0.80
+    assert select_combo(legs, cfg, now=NOW) is None
+    # plafond releve dans une config temporaire -> le combine redevient admissible
+    p = tmp_path / "cfg.json"
+    p.write_text(json.dumps({"combo": {"max_ev": 5.0}}), encoding="utf-8")
+    combo = select_combo(legs, Config(str(p)), now=NOW)
+    assert combo is not None
+    assert combo.ev > 0.80
+    assert combo.odds >= 10.0
