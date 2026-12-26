@@ -19,6 +19,7 @@ from .engine.goals import build_score_matrix, market_probs_from_matrix
 from .engine.market import consensus_from_quotes
 from .engine.props import PropsModel
 from .engine.selector import select_best
+from .engine.audit import audit_recommendation
 from .engine.strength import TeamProfile, build_profiles
 from .engine.absences import absence_factors, count_absences
 from .engine.calibration import Calibrator
@@ -737,6 +738,17 @@ class Pipeline:
                     if consc_info.get("verdict") == "REJECT":
                         stats["rejected_conscience"] = \
                             stats.get("rejected_conscience", 0) + 1
+            if rec is not None:
+                # --- audit anti-hallucination : recalcul independant avant
+                # enregistrement/envoi ; toute incoherence bloque la reco ---
+                issues = audit_recommendation(rec, self.cfg)
+                if issues:
+                    stats["rejected_audit"] = stats.get("rejected_audit", 0) + 1
+                    self.log.warning(
+                        "AUDIT rejette %s [%s] : %s", m.match_id,
+                        rec.market_key, "; ".join(issues[:3]))
+                    analysis.no_bet_reason = ("audit: " + "; ".join(issues[:2]))
+                    rec = None
             if rec is not None:
                 self.db.save_recommendation(rec)
                 stats["recs"] += 1

@@ -54,6 +54,10 @@ def _run_ci_once(env_value):
             calls["push_now"] = now
             return 0
 
+        def push_combo(self, now=None):
+            calls["combo_now"] = now
+            return 0
+
     class FakeVH:
         def maybe_digest(self, bot, now=None):
             calls["digest"] = True
@@ -97,6 +101,7 @@ def test_ci_once_simulation_passes_now_and_skips_digest():
     calls = _run_ci_once("2026-12-26T09:00:00Z")
     assert calls["cycle_now"] == UTC9
     assert calls["push_now"] == UTC9
+    assert calls["combo_now"] == UTC9  # combiné du jour au meme instant simule
     assert "digest" not in calls  # marqueur du jour non consomme
 
 
@@ -104,6 +109,7 @@ def test_ci_once_without_env_keeps_real_time_behaviour():
     calls = _run_ci_once(None)
     assert calls["cycle_now"] is None
     assert calls["push_now"] is None
+    assert calls["combo_now"] is None
     assert calls.get("digest") is True
 
 
@@ -111,3 +117,4 @@ def test_ci_once_invalid_env_falls_back_to_real_time():
     calls = _run_ci_once("n importe quoi")
     assert calls["cycle_now"] is None
     assert calls["push_now"] is None
+    assert calls["combo_now"] is None

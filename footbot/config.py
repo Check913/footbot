@@ -44,6 +44,7 @@ DEFAULTS = {
             "pin_leagues": 6 * 3600,
             "pin_matchups": 10 * 60,
             "pin_markets": 5 * 60,
+            "betclic_page": 10 * 60,
             "generic": 30 * 60,
         },
     },
@@ -125,6 +126,13 @@ DEFAULTS = {
             "timeout_s": 20,
             "min_interval_s": 0.6,     # API JSON rapide (pas du scraping HTML)
         },
+        # --- Betclic (page publique football, JSON SSR ng-state) : 1X2 ---
+        # La page lissee n'expose que le 1X2 ; aucun autre marche n'est invente.
+        "betclic": {
+            "enabled": True,
+            "timeout_s": 20,
+            "min_interval_s": 3.0,     # page HTML (scraping) : cadence douce
+        },
     },
     "analysis": {
         "min_edge": 0.04,            # avantage min model_prob - implied
@@ -173,6 +181,32 @@ DEFAULTS = {
         "digest_cron": "11:30",      # heure locale d'envoi du digest
         "digest_top": 6,             # nb de values dans le digest
         "focus_top": 5,              # nb de matchs prioritaires dans la collecte
+    },
+    # --- combiné « sûr » cote cible >= 10 (gates stricts, refus si non conforme) ---
+    "combo": {
+        "enabled": True,
+        "min_odds": 10.0,            # cote minimale du combiné
+        "max_odds": 60.0,            # au-dela : tension excessive, on refuse
+        "min_legs": 2,
+        "max_legs": 4,
+        "top_n_legs": 12,            # pool max de jambes examinées (recherche bornée)
+        "require_strong": True,      # jambes = VALUE FORTE (conscience CONFIRM)
+        "min_conscience_score": 60.0,
+        "min_leg_ev": 0.06,
+        "min_leg_edge": 0.05,
+        "max_leg_edge": 0.20,
+        "min_leg_prob": 0.30,
+        "max_leg_prob": 0.85,
+        "min_leg_odds": 1.30,
+        "max_leg_odds": 3.50,
+        "min_leg_confidence": 0.70,
+        "min_ev": 0.05,              # EV conjointe minimale
+        "min_prob": 0.08,            # proba conjointe minimale (≥ 8%)
+        "min_kickoff_hours": 1.0,    # pas de jambe qui commence dans < 1h
+        "window_hours": 36.0,        # jambes dans les 36h
+        "kelly_fraction": 0.10,
+        "max_stake_units": 0.5,
+        "push_enabled": True,        # envoi Telegram du combiné du jour
     },
     "falsifier": {
         "max_quote_age_h": 48,       # cote plus vieille que X h -> non fiable

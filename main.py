@@ -56,6 +56,7 @@ def cmd_once(cfg, log, args):
     summary = pipeline.run_cycle()
     pushed = bot.push_pending()
     summary["pushed"] = pushed
+    summary["combo"] = bot.push_combo()
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
 
 
@@ -104,6 +105,7 @@ def cmd_ci_once(cfg, log, args):
         except Exception:
             log.exception("Digest value impossible (CI)")
     summary["pushed"] = bot.push_pending(now=sim_now)
+    summary["combo"] = bot.push_combo(now=sim_now)
     if sim_now is not None:
         summary["simulate_now"] = sim_now.isoformat()
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))

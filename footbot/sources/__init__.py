@@ -11,11 +11,12 @@ from .thesportsdb import TheSportsDBSource
 from .fbref import FbrefSource
 from .news import NewsSource
 from .pinnacle import PinnacleSource
+from .betclic import BetclicSource
 
 __all__ = ["SourceAdapter", "SourceRouter", "FdataSource", "EspnSource",
            "SofaSource", "TransfermarktSource", "ClubEloSource",
            "UnderstatSource", "OpenLigaDBSource", "TheSportsDBSource",
-           "FbrefSource", "NewsSource", "PinnacleSource"]
+           "FbrefSource", "NewsSource", "PinnacleSource", "BetclicSource"]
 
 
 def _tuned(cfg, fetcher_factory, name):
@@ -62,4 +63,7 @@ def build_sources(cfg, fetcher_factory, db, log):
     # --- Pinnacle : cotes reelles multi-marches (1X2, totaux, AH, TT, corners, BTTS) ---
     if cfg.get("sources.pinnacle.enabled", True):
         adapters.append(PinnacleSource(cfg, _tuned(cfg, fetcher_factory, "pinnacle"), db, log))
+    # --- Betclic : cotes 1X2 reelles (page publique football, JSON ng-state) ---
+    if cfg.get("sources.betclic.enabled", True):
+        adapters.append(BetclicSource(cfg, _tuned(cfg, fetcher_factory, "betclic"), db, log))
     return adapters

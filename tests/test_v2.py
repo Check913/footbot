@@ -137,7 +137,10 @@ def test_commands_once_and_security(tmp_path):
 
 def test_commands_today_and_status(tmp_path):
     db = DB(str(tmp_path / "cmd2.sqlite3"))
-    m = Match(match_id="t:1", source="t", kickoff_utc=_in_hours(3),
+    # "maintenant" et non maintenant+3h : la fenetre /today est le jour local
+    # UTC, et maintenant+3h bascule sur le lendemain apres 21:00 UTC (test
+    # instable la nuit autrement).
+    m = Match(match_id="t:1", source="t", kickoff_utc=datetime.now(timezone.utc),
               home="Alpha FC", away="Beta SC", home_norm="alpha fc",
               away_norm="beta sc", league="TST", league_label="Test Ligue")
     db.upsert_match(m)
