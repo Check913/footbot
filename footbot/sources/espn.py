@@ -109,9 +109,18 @@ class EspnSource(SourceAdapter):
                               alt_ids={self.name: str(ev.get("id"))})
                     htid = str(((home.get("team") or {}).get("id")) or "")
                     atid = str(((away.get("team") or {}).get("id")) or "")
-                    m.raw = {"venue": (comp.get("venue") or {}).get("fullName"),
+                    venue = comp.get("venue") or {}
+                    vaddr = venue.get("address") or {}
+                    m.raw = {"venue": venue.get("fullName"),
                              "home_form": home.get("form"), "away_form": away.get("form"),
                              "home_id": htid, "away_id": atid}
+                    # ville/pays du stade persistes dans alt_ids (m.raw n'est pas
+                    # stocke en DB) -> servent au geocodage meteo du match,
+                    # y compris apres fusion avec un match fdata.
+                    if vaddr.get("city"):
+                        m.alt_ids["espn_venue_city"] = str(vaddr["city"]).strip()
+                    if vaddr.get("country"):
+                        m.alt_ids["espn_venue_country"] = str(vaddr["country"]).strip()
                     # ids persistes : indispensables pour schedules/resultats ESPN meme
                     # apres fusion avec un match fdata (m.raw n'est pas persiste en DB)
                     if htid:

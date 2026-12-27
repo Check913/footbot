@@ -252,6 +252,15 @@ class TelegramBot:
                         f"Intégrité cotes : score {v.get('score')}/100 "
                         f"({e(str(v.get('level') or ''))})"
                         + (f" — {e(sig)}" if sig else " — aucun signal"))
+                elif ev.kind == "weather":
+                    v = ev.value or {}
+                    sig = "; ".join(str(s.get("detail") or "")
+                                    for s in (v.get("signals") or [])[:3])
+                    fac = float(v.get("factor") or 1.0)
+                    out.append(
+                        f"Météo {e(str(v.get('city') or '?'))} : "
+                        + (e(sig) if sig else "conditions normales")
+                        + (f" — buts x{fac:.2f}" if fac < 1.0 else ""))
             except Exception:
                 continue
         return out[:8]

@@ -45,6 +45,8 @@ DEFAULTS = {
             "pin_matchups": 10 * 60,
             "pin_markets": 5 * 60,
             "betclic_page": 10 * 60,
+            "meteo_geo": 30 * 24 * 3600,   # geocodage ville du stade (quasi statique)
+            "meteo_forecast": 3 * 3600,     # prevision horaire : re-lecture 3 h
             "generic": 30 * 60,
         },
     },
@@ -133,6 +135,14 @@ DEFAULTS = {
             "timeout_s": 20,
             "min_interval_s": 3.0,     # page HTML (scraping) : cadence douce
         },
+        # --- meteo Open-Meteo (API JSON publique, sans cle) ---
+        # Pluie/vent/temperature au stade, a l'heure EXACTE du coup d'envoi.
+        # API de donnees (appel respect_robots=False comme ESPN/Pinnacle).
+        "weather": {
+            "enabled": True,
+            "timeout_s": 15,
+            "min_interval_s": 1.0,
+        },
     },
     "analysis": {
         "min_edge": 0.04,            # avantage min model_prob - implied
@@ -154,6 +164,8 @@ DEFAULTS = {
         "elo_min_games": 3,          # nb de matchs mini pour utiliser l'Elo
         "external_elo_weight": 0.35, # poids de l'Elo ClubElo dans la suprematie
         "max_xg_requests_per_cycle": 12,  # backfill Understat/FBref par cycle
+        "max_weather_requests_per_cycle": 40,  # meteo par match (1 geocode + 1 prevision)
+        "weather_adjust": True,          # facteur pluie/vent/froid applique aux lambdas
         "drift_bonus_max": 0.04,     # ajustement de confiance borne par le drift
         "drift_min_points": 6,       # nb de points de cote pour croire au drift
         "drift_suspect_change": 0.15,  # cotes s'allongeant de 15%+ -> marche suspect
@@ -251,6 +263,21 @@ DEFAULTS = {
         "heavy_absences": 4,         # absences lourdes cote pick
         "stale_form_days": 21,       # forme plus ancienne que X jours
         "max_margin": 0.12,          # marge bookmaker anormalement large
+    },
+    # --- meteo : ajustement BORNE des attentes de buts (facteur <= 1.0) ---
+    # Pluie/vent/temperatures extremes reduisent legerement le total de buts.
+    # Heuristique, non backtestee -> poids prudents + plafond global -15 %.
+    "weather": {
+        "rain_soft_mm": 0.5,        # debut de l'effet pluie (mm/h)
+        "rain_heavy_mm": 4.0,       # pluie forte -> poids max
+        "w_rain_max": 0.06,         # -6 % sur les lambdas au plus fort de la pluie
+        "wind_soft_kmh": 25.0,      # debut de l'effet vent (km/h)
+        "wind_strong_kmh": 50.0,    # vent fort -> poids max
+        "w_wind_max": 0.06,         # -6 % au plus fort du vent
+        "cold_c": -3.0,             # debut de l'effet froid (C)
+        "heat_c": 32.0,             # debut de l'effet chaleur (C)
+        "w_temp_max": 0.03,         # -3 % aux temperatures extremes
+        "max_total_drop": 0.15,     # plafond global du facteur (-15 %)
     },
     "absences": {
         "w_missing": 0.030,          # cout par indisponible serieux (-3% attaque)

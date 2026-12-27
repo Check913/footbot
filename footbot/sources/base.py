@@ -35,6 +35,9 @@ class SourceAdapter:
     def fetch_result(self, match) -> Optional[dict]:
         return None
 
+    def fetch_weather(self, match) -> Optional[dict]:
+        return None
+
     def healthy(self) -> bool:
         return self.consecutive_failures < 8
 
@@ -91,6 +94,10 @@ class SourceRouter:
 
     def result(self, match):
         return self._call("fetch_result", match)
+
+    def weather(self, match):
+        """Meteo au lieu du match (premiere source qui repond)."""
+        return self._call("fetch_weather", match)
 
     def news(self, match):
         """Revue de presse rattachee au match (premier adapteur qui repond)."""

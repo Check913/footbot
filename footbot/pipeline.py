@@ -21,6 +21,7 @@ from .engine.selector import select_best
 from .engine.audit import audit_recommendation
 from .engine.sharp import (assess_integrity, integrity_payload,
                            integrity_summary, select_anchor)
+from .engine.weather import assess_weather, weather_payload, weather_summary
 from .engine.strength import TeamProfile, build_profiles
 from .engine.absences import absence_factors, count_absences
 from .engine.calibration import Calibrator
@@ -597,6 +598,9 @@ class Pipeline:
         calib = Calibrator(self.db,
                            alpha=float(self.cfg.get("calibration.alpha", 12.0)),
                            min_n=int(self.cfg.get("calibration.min_n", 4)))
+        # --- meteo : budget de requetes par cycle (1 geocode + 1 prevision) ---
+        wx_budget = int(self.cfg.get("analysis.max_weather_requests_per_cycle", 40))
+        wx_adjust = bool(self.cfg.get("analysis.weather_adjust", True))
 
         # --- historiques des equipes concernees ---
         team_norms = set()
@@ -663,6 +667,29 @@ class Pipeline:
                         lh = max(0.05, lh * fh)
                     if fa != 1.0:
                         la = max(0.05, la * fa)
+            # --- meteo au stade (Open-Meteo) : facteur BORNE (<= 1.0) applique
+            # aux DEUX lambdas. Sans ville du stade (ESPN), sans prevision a
+            # l'heure exacte du KO ou budget epuise -> facteur neutre 1.0.
+            wx = None
+            if wx_adjust and wx_budget > 0 and (m.alt_ids or {}).get("espn_venue_city"):
+                wx_budget -= 1
+                fn_wx = getattr(self.router, "weather", None)
+                raw_wx = None
+                if callable(fn_wx):
+                    try:
+                        raw_wx, _wsrc = fn_wx(m)
+                    except Exception as e:
+                        self.log.debug("meteo %s : %r", m.match_id, e)
+                        raw_wx = None
+                if raw_wx:
+                    wx = assess_weather(raw_wx, self.cfg)
+                    if wx.get("available"):
+                        stats["weather_ok"] = stats.get("weather_ok", 0) + 1
+                        f_wx = float(wx.get("factor") or 1.0)
+                        if f_wx < 1.0:
+                            lh = max(0.05, lh * f_wx)
+                            la = max(0.05, la * f_wx)
+                            stats["weather_adj"] = stats.get("weather_adj", 0) + 1
             try:
                 matrix = build_score_matrix(lh, la, rho=rho)
             except Exception as e:
@@ -702,6 +729,13 @@ class Pipeline:
                 kinds.append("external_elo")
             completeness = completeness_score(kinds)
             evidence = self._evidence_bundle(m, home_p, away_p, best_quotes, now)
+            if wx and wx.get("available"):
+                if float(wx.get("factor") or 1.0) < 1.0:
+                    risks = list(risks) + ["Meteo : " + weather_summary(wx)]
+                evidence = list(evidence) + [Evidence(
+                    kind="weather", label="Meteo au stade (KO)",
+                    value=weather_payload(wx), source="open-meteo",
+                    match_id=m.match_id)]
             ea1, ea2 = ext_elos.get(m.home_norm), ext_elos.get(m.away_norm)
             if ea1 and ea2:
                 evidence.append(Evidence(
@@ -801,6 +835,7 @@ class Pipeline:
                 "integrity": integrity_payload(integ),
                 "anchor": {"source": anch.get("source"),
                            "weight": anchor_weight},
+                "weather": weather_payload(wx),
                 "markets": [{"market": e.market_key, "line": e.line,
                              "selection": e.selection, "prob": round(e.model_prob, 4),
                              "ev": (round(e.ev, 4) if e.ev is not None else None),
