@@ -41,11 +41,21 @@ _COUNTRY_ALIASES = {
     "ivory coast": "cote d'ivoire", "turkiye": "turkey",
     "russia": "russia", "switzerland": "switzerland",
     "bosnia and herzegovina": "bosnia and herzegovina",
+    "republic of turkiye": "turkey", "republic of turkey": "turkey",
+    "republic of moldova": "moldova", "republic of ireland": "ireland",
 }
 
 
+def _strip_accents(s: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", s)
+                   if not unicodedata.combining(c))
+
+
 def _norm_country(s: str) -> str:
-    s = (s or "").strip().lower()
+    # les accents sont retires avant l'alias : ESPN publie "Türkiye" et
+    # Open-Meteo "Republic of Türkiye" -> les deux deviennent "turkey".
+    s = _strip_accents((s or "").strip().lower())
     return _COUNTRY_ALIASES.get(s, s)
 
 

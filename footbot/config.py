@@ -165,7 +165,13 @@ DEFAULTS = {
         "external_elo_weight": 0.35, # poids de l'Elo ClubElo dans la suprematie
         "max_xg_requests_per_cycle": 12,  # backfill Understat/FBref par cycle
         "max_weather_requests_per_cycle": 40,  # meteo par match (1 geocode + 1 prevision)
-        "weather_adjust": True,          # facteur pluie/vent/froid applique aux lambdas
+        # meteo : info toujours recuperee/affichee (preuve "weather"), mais le facteur
+        # pluie/vent/froid N'EST PLUS APPLIQUE aux lambdas par defaut.
+        # Backtest tools/weather_backtest.py (2 saisons x 11 divisions, 6816 matchs) :
+        # buts/match neutres 2.7375 vs ajustes 2.6972, diff -0.0402 IC95 [-0.1678, +0.0803]
+        # (NS) ; Over 2.5 52.16 % vs 52.40 % (diff +0.0024, IC traverse 0) ; facteur < 1
+        # sur 10.1 % des matchs, facteur moyen 0.9985 ; correlations precip/vent/temp ~ 0.
+        "weather_adjust": False,         # appliquer le facteur meteo aux lambdas (off : non soutenu)
         "drift_bonus_max": 0.04,     # ajustement de confiance borne par le drift
         "drift_min_points": 6,       # nb de points de cote pour croire au drift
         "drift_suspect_change": 0.15,  # cotes s'allongeant de 15%+ -> marche suspect
@@ -266,7 +272,9 @@ DEFAULTS = {
     },
     # --- meteo : ajustement BORNE des attentes de buts (facteur <= 1.0) ---
     # Pluie/vent/temperatures extremes reduisent legerement le total de buts.
-    # Heuristique, non backtestee -> poids prudents + plafond global -15 %.
+    # Heuristique backtestee (tools/weather_backtest.py, 6816 matchs) : aucun effet
+    # detectable -> analysis.weather_adjust=False par defaut ; ces poids ne servent
+    # qu'a titre informatif (facteur affiche) ou si on reactive l'ajustement.
     "weather": {
         "rain_soft_mm": 0.5,        # debut de l'effet pluie (mm/h)
         "rain_heavy_mm": 4.0,       # pluie forte -> poids max

@@ -600,7 +600,10 @@ class Pipeline:
                            min_n=int(self.cfg.get("calibration.min_n", 4)))
         # --- meteo : budget de requetes par cycle (1 geocode + 1 prevision) ---
         wx_budget = int(self.cfg.get("analysis.max_weather_requests_per_cycle", 40))
-        wx_adjust = bool(self.cfg.get("analysis.weather_adjust", True))
+        # la meteo est toujours recuperee/affichee comme information ; le facteur
+        # n'est applique aux lambdas que si analysis.weather_adjust (off par defaut,
+        # backtest historique non concluant : tools/weather_backtest.py).
+        wx_adjust = bool(self.cfg.get("analysis.weather_adjust", False))
 
         # --- historiques des equipes concernees ---
         team_norms = set()
@@ -667,11 +670,12 @@ class Pipeline:
                         lh = max(0.05, lh * fh)
                     if fa != 1.0:
                         la = max(0.05, la * fa)
-            # --- meteo au stade (Open-Meteo) : facteur BORNE (<= 1.0) applique
-            # aux DEUX lambdas. Sans ville du stade (ESPN), sans prevision a
-            # l'heure exacte du KO ou budget epuise -> facteur neutre 1.0.
+            # --- meteo au stade (Open-Meteo) : facteur BORNE (<= 1.0), applique aux
+            # DEUX lambdas seulement si wx_adjust ; sinon simple info (preuve/risque).
+            # Sans ville du stade (ESPN), sans prevision a l'heure exacte du KO ou
+            # budget epuise -> facteur neutre 1.0.
             wx = None
-            if wx_adjust and wx_budget > 0 and (m.alt_ids or {}).get("espn_venue_city"):
+            if wx_budget > 0 and (m.alt_ids or {}).get("espn_venue_city"):
                 wx_budget -= 1
                 fn_wx = getattr(self.router, "weather", None)
                 raw_wx = None
@@ -686,7 +690,7 @@ class Pipeline:
                     if wx.get("available"):
                         stats["weather_ok"] = stats.get("weather_ok", 0) + 1
                         f_wx = float(wx.get("factor") or 1.0)
-                        if f_wx < 1.0:
+                        if wx_adjust and f_wx < 1.0:
                             lh = max(0.05, lh * f_wx)
                             la = max(0.05, la * f_wx)
                             stats["weather_adj"] = stats.get("weather_adj", 0) + 1
