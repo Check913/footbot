@@ -12,11 +12,13 @@ from .fbref import FbrefSource
 from .news import NewsSource
 from .pinnacle import PinnacleSource
 from .betclic import BetclicSource
+from .weather import WeatherSource
 
 __all__ = ["SourceAdapter", "SourceRouter", "FdataSource", "EspnSource",
            "SofaSource", "TransfermarktSource", "ClubEloSource",
            "UnderstatSource", "OpenLigaDBSource", "TheSportsDBSource",
-           "FbrefSource", "NewsSource", "PinnacleSource", "BetclicSource"]
+           "FbrefSource", "NewsSource", "PinnacleSource", "BetclicSource",
+           "WeatherSource"]
 
 
 def _tuned(cfg, fetcher_factory, name):
@@ -66,4 +68,7 @@ def build_sources(cfg, fetcher_factory, db, log):
     # --- Betclic : cotes 1X2 reelles (page publique football, JSON ng-state) ---
     if cfg.get("sources.betclic.enabled", True):
         adapters.append(BetclicSource(cfg, _tuned(cfg, fetcher_factory, "betclic"), db, log))
+    # --- meteo Open-Meteo : pluie/vent/temperature au stade, a l'heure du KO ---
+    if cfg.get("sources.weather.enabled", True):
+        adapters.append(WeatherSource(cfg, _tuned(cfg, fetcher_factory, "weather"), db, log))
     return adapters
