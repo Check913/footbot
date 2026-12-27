@@ -117,6 +117,23 @@ def test_pick_geocode_country_alias_england_to_uk():
     assert best is not None and best["country"] == "United Kingdom"
 
 
+def test_pick_geocode_country_alias_turkiye_with_accents():
+    # ESPN publie "Türkiye", Open-Meteo "Republic of Türkiye" : les accents
+    # sont retires AVANT l'alias -> les deux tombent sur "turkey".
+    results = [{"name": "Istanbul", "country": "Republic of Türkiye",
+                "country_code": "TR", "latitude": 41.01, "longitude": 28.96,
+                "population": 15701602},
+               {"name": "Istanbul", "country": "United States",
+                "country_code": "US", "latitude": 40.0, "longitude": -80.0,
+                "population": 500}]
+    best = pick_geocode(results, country="Türkiye", city="Istanbul")
+    assert best is not None and best["country"] == "Republic of Türkiye"
+    # et l'inverse : Open-Meteo "Turkey" face a ESPN "Türkiye"
+    results2 = [{"name": "Ankara", "country": "Turkey", "country_code": "TR",
+                 "latitude": 39.93, "longitude": 32.86, "population": 5137000}]
+    assert pick_geocode(results2, country="Türkiye", city="Ankara") is not None
+
+
 def test_pick_geocode_unknown_country_returns_none():
     results = [{"name": "Coventry", "country": "United States",
                 "country_code": "US", "latitude": 41.7, "longitude": -71.6,
@@ -242,3 +259,34 @@ def test_espn_venue_city_persisted_in_alt_ids(tmp_path):
     m = got[0]
     assert m.alt_ids.get("espn_venue_city") == "Coventry"
     assert m.alt_ids.get("espn_venue_country") == "England"
+
+
+# ---------------- backtest meteo : summarize / hour_key (synthetique) ----------------
+def test_weather_backtest_summarize_synthetic():
+    from tools.weather_backtest import summarize, hour_key
+    rows = [
+        {"factor": 1.0, "total": 2, "level": "clement",
+         "precip_mm": 0.0, "wind_kmh": 10.0, "temp_c": 10.0},
+        {"factor": 1.0, "total": 4, "level": "clement",
+         "precip_mm": 0.0, "wind_kmh": 10.0, "temp_c": 10.0},
+        {"factor": 0.94, "total": 1, "level": "marque",
+         "precip_mm": 4.0, "wind_kmh": 10.0, "temp_c": 10.0},
+        {"factor": 0.97, "total": 2, "level": "leger",
+         "precip_mm": 0.0, "wind_kmh": 30.0, "temp_c": 10.0},
+    ]
+    out = summarize(rows, n_boot=100)
+    assert out["overall"]["n"] == 4
+    assert out["neutral"]["n"] == 2 and out["adjusted"]["n"] == 2
+    assert out["neutral"]["mean_total"] == 3.0
+    assert out["adjusted"]["mean_total"] == 1.5
+    assert out["share_adjusted"] == 0.5
+    assert out["subgroups"]["precip>=4"]["n"] == 1
+    assert out["subgroups"]["wind>=30"]["n"] == 1
+    assert out["subgroups"]["wind>=50"] is None
+    assert hour_key(datetime(2026, 12, 27, 15, 30, tzinfo=timezone.utc)) == "2026-12-27T15:00"
+
+
+def test_weather_adjust_disabled_by_default():
+    # backtest historique non concluant (tools/weather_backtest.py) : la meteo reste
+    # une information, mais n'ajuste plus les lambdas par defaut.
+    assert Config("absent.json").get("analysis.weather_adjust") is False
