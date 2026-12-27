@@ -543,11 +543,69 @@ def _logloss_brier(rows) -> Tuple[Optional[float], Optional[float], int]:
     return ll / n, br / n, n
 
 
+# =========================================================================
+# temperature scaling (recalibration de la matrice)
+# =========================================================================
+def _temp_cat(vals, t: float):
+    """Temperature scaling d'une loi categorique : p_i^(1/t) renormalise.
+    t > 1 aplatit (corrige la surconfiance), t < 1 durcit ; t == 1 -> identite."""
+    if abs(float(t) - 1.0) < 1e-12:
+        return list(vals)
+    inv = 1.0 / float(t)
+    pw = [max(float(v), 1e-15) ** inv for v in vals]
+    s = sum(pw)
+    return [v / s for v in pw] if s > 0 else list(vals)
+
+
+def temp_probs(probs: Dict, t: float) -> Dict:
+    """Recalibration par temperature de TOUS les marches du modele (1X2, BTTS,
+    TOTAL, TEAM_TOTAL_HOME/AWAY, AH) : p' ~ p^(1/t). Le PUSH (TOTAL, TEAM_TOTAL,
+    AH) est une issue a part entiere du 3-way, la masse poussee reste coherente.
+    t == 1 renvoie le dict d'origine (aucune modification)."""
+    if not probs or t is None or abs(float(t) - 1.0) < 1e-12:
+        return probs
+    out = dict(probs)
+    p1 = probs.get("1X2")
+    if p1:
+        v = _temp_cat([p1["HOME"], p1["DRAW"], p1["AWAY"]], t)
+        out["1X2"] = {"HOME": v[0], "DRAW": v[1], "AWAY": v[2]}
+    pbt = probs.get("BTTS")
+    if pbt:
+        v = _temp_cat([pbt["YES"], pbt["NO"]], t)
+        out["BTTS"] = {"YES": v[0], "NO": v[1]}
+    for mk in ("TOTAL", "TEAM_TOTAL_HOME", "TEAM_TOTAL_AWAY"):
+        tab_in = probs.get(mk)
+        if not tab_in:
+            continue
+        tab = {}
+        for line, node in tab_in.items():
+            v = _temp_cat([node.get("OVER", 0.0), node.get("UNDER", 0.0),
+                           node.get("PUSH", 0.0)], t)
+            tab[line] = {"OVER": v[0], "UNDER": v[1], "PUSH": v[2]}
+        out[mk] = tab
+    ah_in = probs.get("AH")
+    if ah_in:
+        tab = {}
+        for line, node in ah_in.items():
+            new = {}
+            for side in ("HOME", "AWAY"):
+                d = node.get(side) or {}
+                w = float(d.get("WIN", 0.0))
+                pu = float(d.get("PUSH", 0.0))
+                lose = max(0.0, 1.0 - w - pu)
+                v = _temp_cat([w, pu, lose], t)
+                new[side] = {"WIN": v[0], "PUSH": v[1]}
+            tab[line] = new
+        out["AH"] = tab
+    return out
+
+
 def evaluate_1x2(records: List[ModelRecord], anchor_weight: float, devig: str,
-                 min_hist: int) -> dict:
+                 min_hist: int, temperature: float = 1.0) -> dict:
     """Log-loss / Brier 1X2 sur les matchs matures (historique >= min_hist des
     deux cotes) : modele seul, modele ancre (vecteur renormalise apres ancrage),
-    consensus ouverture et consensus cloture (references de marche)."""
+    consensus ouverture et consensus cloture (references de marche).
+    temperature : recalibration p^(1/t) du 1X2 avant ancrage (1 = aucune)."""
     model_rows, anch_rows, open_rows, close_rows = [], [], [], []
     for rec in records:
         if rec.n_home < min_hist or rec.n_away < min_hist:
@@ -555,6 +613,8 @@ def evaluate_1x2(records: List[ModelRecord], anchor_weight: float, devig: str,
         rm = rec.rm
         idx = OUTCOME_IDX[_true_1x2(rm.hg, rm.ag)]
         p_raw = [float(rec.probs["1X2"][o]) for o in ONE_X2]
+        if abs(float(temperature) - 1.0) >= 1e-12:
+            p_raw = _temp_cat(p_raw, temperature)
         model_rows.append((p_raw, idx))
         anc = rm.anchors.get(devig) or {}
         q_open = anc.get("open") or {}
@@ -662,7 +722,8 @@ class WalkForwardCalibrator:
 
 def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
                     devig: str, calibrate: bool = False,
-                    calibrate_all: bool = False) -> List[Bet]:
+                    calibrate_all: bool = False,
+                    temperature: float = 1.0) -> List[Bet]:
     """Rejoue select_best (code de prod inchange) pour un poids d'ancrage donne,
     regle chaque pari sur le score final et calcule les CLV. Avec `calibrate`,
     un WalkForwardCalibrator est passe a select_best (comme le calibrator de
@@ -676,7 +737,11 @@ def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
     (_model_prob / _props_prob, celle que adjust() recoit avant ancrage et
     avant calibration) et le hit reel — au lieu des seuls picks emis. C'est
     la "fiabilite intrinseque" du modele ; le sous-ensemble des picks emis
-    est biaise puisque choisi par le modele lui-meme."""
+    est biaise puisque choisi par le modele lui-meme.
+
+    Avec `temperature` (p^(1/t) sur tous les marches, cf. temp_probs), la
+    matrice est aplatie (t > 1) ou durcie (t < 1) AVANT select_best ; t = 1.0
+    laisse le code de prod strictement inchange."""
     min_hist = int(cfg.get("analysis.min_history_matches", 6))
     calib = None
     if calibrate or calibrate_all:
@@ -687,12 +752,14 @@ def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
     for rec in records:
         rm = rec.rm
         pick = None
+        probs_used = (temp_probs(rec.probs, temperature)
+                      if abs(float(temperature) - 1.0) >= 1e-12 else rec.probs)
         if rec.n_home >= min_hist and rec.n_away >= min_hist:
             anchor = None
             if anchor_weight > 0:
                 anchor = (rm.anchors.get(devig) or {}).get("open")
             _analysis, pick = select_best(
-                rm.match, None, rec.probs, rec.props, rm.best_quotes, cfg,
+                rm.match, None, probs_used, rec.props, rm.best_quotes, cfg,
                 completeness=1.0, risks=[], missing=[], evidence=[],
                 n_history_home=rec.n_home, n_history_away=rec.n_away,
                 calibrator=calib, odds_hist=None, extra_conf=0.0,
@@ -702,7 +769,7 @@ def run_select_pass(records: List[ModelRecord], cfg, anchor_weight: float,
             # select_best (donc sans que ce match n'influence sa propre
             # selection), avant regulation du pick
             for (mkey, line, outcome) in sorted(rm.best_quotes):
-                p_raw = _model_prob(rec.probs, mkey, line, outcome)
+                p_raw = _model_prob(probs_used, mkey, line, outcome)
                 if p_raw is None:
                     p_raw = _props_prob(rec.props, mkey, line, outcome)
                 if p_raw is None:
@@ -829,7 +896,8 @@ def _format_block(res: dict) -> str:
     br = m["brier"]
     lines = [
         f"\n[{res['half_life_days']:g}j xg={res['xg_weight']:g} elo={res.get('elo_weight', 0):g}"
-        f" devig={res['devig']} w={res['anchor_weight']:g}]",
+        f" devig={res['devig']} w={res['anchor_weight']:g}"
+        f" T={res.get('temperature', 1.0):g}]",
         f"  1X2 n={m['n']} log-loss modele={_fmt(ll['model'])} -> ancre={_fmt(ll['anchored'])}"
         f" | ouverture={_fmt(ll['open'])} (n={m['n_open']})"
         f" | cloture={_fmt(ll['close'])} (n={m['n_close']})",
@@ -857,7 +925,7 @@ def format_table(results: List[dict]) -> str:
         key=lambda r: (r["metrics"]["logloss"]["anchored"] is None,
                        r["metrics"]["logloss"]["anchored"]
                        if r["metrics"]["logloss"]["anchored"] is not None else 9.0))
-    header = ("half_life  xgw elo  devig         w      n  ll_mode  ll_anc  ll_open"
+    header = ("half_life  xgw elo  devig         w    T      n  ll_mode  ll_anc  ll_open"
               " ll_close Brier_a  bets    ROI     se    CLVp    CLVf")
     out = ["", "=== Synthese (triee par log-loss 1X2 ancre) ===", header, "-" * len(header)]
 
@@ -874,7 +942,7 @@ def format_table(results: List[dict]) -> str:
         out.append(
             f"{r['half_life_days']:>9g} {r['xg_weight']:>4g} {r.get('elo_weight', 0):>3g}"
             f"  {r['devig']:<12}"
-            f" {r['anchor_weight']:>5g} {r['metrics']['n']:>5d}"
+            f" {r['anchor_weight']:>5g} {r.get('temperature', 1.0):>4g} {r['metrics']['n']:>5d}"
             f" {num(ll['model'])} {num(ll['anchored'])} {num(ll['open'])} {num(ll['close'])}"
             f" {num(br['anchored'])} {b['n_bets']:>5d}"
             f" {pc(b['roi'])} {pc(b['roi_se'])} {pc(b['avg_clv_price'])} {pc(b['avg_clv_fair'])}")
@@ -938,6 +1006,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="comme --calibrate, mais la calibration est alimentee par "
                         "TOUTES les predictions du modele (tous candidats cotes, "
                         "proba brute avant ancrage) : fiabilite intrinseque")
+    p.add_argument("--temps", default="1.0",
+                   help="temperature scaling p^(1/t) de la matrice (liste ; "
+                        "t > 1 aplatit / corrige la surconfiance, 1 = aucune)")
     p.add_argument("--out", default=None, help="fichier JSON de synthese")
     p.add_argument("--bets-out", default=None, help="fichier JSON des paris detailles")
     p.add_argument("--quiet", action="store_true")
@@ -968,13 +1039,15 @@ def parse_args(argv=None):
     if not a.devig or any(x not in DEVIG_METHODS for x in a.devig):
         p.error(f"--devig doit valoir {DEVIG_METHODS}")
     for name in ("half_lives", "xg_weights", "anchor_weights", "elo_weights",
-                 "ev_buckets"):
+                 "ev_buckets", "temps"):
         try:
             setattr(a, name, [float(x) for x in _split_list(getattr(a, name))])
         except ValueError:
             p.error(f"--{name.replace('_', '-')} doit etre une liste de nombres")
     if not a.half_lives or not a.xg_weights or not a.anchor_weights or not a.elo_weights:
         p.error("listes --half-lives / --xg-weights / --anchor-weights / --elo-weights vides")
+    if not a.temps or any(t <= 0 for t in a.temps):
+        p.error("--temps doit etre une liste de nombres > 0")
     return a
 
 
@@ -1024,25 +1097,29 @@ def main(argv=None) -> int:
                                          elo_min_games=args.elo_min_games)
                 for dv in args.devig:
                     for w in args.anchor_weights:
-                        metrics = evaluate_1x2(records, w, dv, int(args.min_history))
-                        bets = run_select_pass(records, cfg, w, dv,
-                                               calibrate=args.calibrate,
-                                               calibrate_all=args.calibrate_all)
-                        res = {
-                            "half_life_days": hl,
-                            "xg_weight": xgw,
-                            "elo_weight": ew,
-                            "devig": dv,
-                            "anchor_weight": w,
-                            "calibrated": bool(args.calibrate or args.calibrate_all),
-                            "calibrate_mode": ("all" if args.calibrate_all
-                                               else ("picks" if args.calibrate else None)),
-                            "n_records": len(records),
-                            "metrics": metrics,
-                            "bets": summarize_bets(bets, args.ev_buckets),
-                        }
-                        results.append((res, bets))
-                        log(_format_block(res))
+                        for t in args.temps:
+                            metrics = evaluate_1x2(records, w, dv, int(args.min_history),
+                                                   temperature=t)
+                            bets = run_select_pass(records, cfg, w, dv,
+                                                   calibrate=args.calibrate,
+                                                   calibrate_all=args.calibrate_all,
+                                                   temperature=t)
+                            res = {
+                                "half_life_days": hl,
+                                "xg_weight": xgw,
+                                "elo_weight": ew,
+                                "devig": dv,
+                                "anchor_weight": w,
+                                "temperature": t,
+                                "calibrated": bool(args.calibrate or args.calibrate_all),
+                                "calibrate_mode": ("all" if args.calibrate_all
+                                                   else ("picks" if args.calibrate else None)),
+                                "n_records": len(records),
+                                "metrics": metrics,
+                                "bets": summarize_bets(bets, args.ev_buckets),
+                            }
+                            results.append((res, bets))
+                            log(_format_block(res))
 
     print(format_table([r for r, _ in results]))
 
@@ -1061,6 +1138,7 @@ def main(argv=None) -> int:
                 "elo_hfa": args.elo_hfa,
                 "elo_min_games": args.elo_min_games,
                 "anchor_weights": args.anchor_weights,
+                "temps": args.temps,
                 "calibrated": bool(args.calibrate or args.calibrate_all),
                 "calibrate_mode": ("all" if args.calibrate_all
                                    else ("picks" if args.calibrate else None)),

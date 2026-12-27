@@ -15,9 +15,10 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tools.backtest import (WalkForwardCalibrator, _logloss_brier, make_cfg,
-                            parse_row_match, run_model_pass, run_select_pass,
-                            settle_units)
+from tools.backtest import (WalkForwardCalibrator, _logloss_brier, _temp_cat,
+                            evaluate_1x2, make_cfg, parse_row_match,
+                            run_model_pass, run_select_pass, settle_units,
+                            temp_probs)
 
 
 # ---------------------------------------------------------------------------
@@ -283,3 +284,83 @@ def test_run_select_pass_calibrate_all_feeds_every_candidate(monkeypatch):
     counts.clear()
     run_select_pass(records, cfg, 0.0, "power", calibrate=True)
     assert counts and all(c == 0 for c in counts)
+
+
+# ---------------------------------------------------------------------------
+# temperature scaling de la matrice (--temps) : p' ~ p^(1/t)
+# ---------------------------------------------------------------------------
+def test_temp_cat_identity_and_flattening():
+    assert _temp_cat([0.7, 0.2, 0.1], 1.0) == [0.7, 0.2, 0.1]
+    flat = _temp_cat([0.7, 0.2, 0.1], 2.0)
+    assert sum(flat) == pytest.approx(1.0)
+    assert flat[0] < 0.7 and flat[1] > 0.2 and flat[2] > 0.1
+    # t < 1 durcit
+    sharp = _temp_cat([0.7, 0.2, 0.1], 0.5)
+    assert sharp[0] > 0.7 and sharp[2] < 0.1
+
+
+def test_temp_probs_covers_every_market():
+    probs = {
+        "1X2": {"HOME": 0.7, "DRAW": 0.2, "AWAY": 0.1},
+        "BTTS": {"YES": 0.8, "NO": 0.2},
+        "TOTAL": {2.5: {"OVER": 0.6, "UNDER": 0.35, "PUSH": 0.05}},
+        "TEAM_TOTAL_HOME": {1.5: {"OVER": 0.55, "UNDER": 0.4, "PUSH": 0.05}},
+        "AH": {-0.5: {"HOME": {"WIN": 0.6, "PUSH": 0.1},
+                      "AWAY": {"WIN": 0.3, "PUSH": 0.1}}},
+    }
+    assert temp_probs(probs, 1.0) is probs
+    out = temp_probs(probs, 2.0)
+    p1 = out["1X2"]
+    assert sum(p1.values()) == pytest.approx(1.0)
+    assert p1["HOME"] < 0.7 and p1["AWAY"] > 0.1
+    assert sum(out["BTTS"].values()) == pytest.approx(1.0)
+    assert out["BTTS"]["YES"] < 0.8
+    tot = out["TOTAL"][2.5]
+    assert sum(tot.values()) == pytest.approx(1.0)
+    assert tot["PUSH"] > 0.05 and tot["OVER"] < 0.6
+    assert sum(out["TEAM_TOTAL_HOME"][1.5].values()) == pytest.approx(1.0)
+    ah_home = out["AH"][-0.5]["HOME"]
+    ah_away = out["AH"][-0.5]["AWAY"]
+    assert ah_home["WIN"] + ah_home["PUSH"] <= 1.0 and ah_away["WIN"] + ah_away["PUSH"] <= 1.0
+    # l'avantage HOME s'aplatit vers 0.5 quand T augmente
+    assert ah_home["WIN"] < 0.6 and ah_home["WIN"] > ah_away["WIN"]
+    # aplatir augmente la masse PUSH des deux cotes (1.1 -> ~1.19) et reduit
+    # l'ecart HOME/AWAY
+    assert (ah_home["WIN"] + ah_home["PUSH"] + ah_away["WIN"] + ah_away["PUSH"]) > 1.1
+    assert ah_home["WIN"] - ah_away["WIN"] < 0.6 - 0.3
+
+
+def test_run_select_pass_temperature_reaches_select_best(monkeypatch):
+    ds = _dataset_with_quotes()
+    cfg = make_cfg({"min_history_matches": 0})
+    records = run_model_pass(ds, {"2526"}, 0.65, 0.0, cfg, elo_weight=0.4)
+    seen = []
+
+    def fake_select_best(*args, **kwargs):
+        seen.append(dict(args[2].get("1X2")))
+        return None, None
+
+    monkeypatch.setattr("tools.backtest.select_best", fake_select_best)
+    run_select_pass(records, cfg, 0.0, "power", temperature=1.0)
+    base = list(seen)
+    seen.clear()
+    run_select_pass(records, cfg, 0.0, "power", temperature=2.0)
+    flat = list(seen)
+    assert base and len(base) == len(flat) == len(records)
+    for b, f in zip(base, flat):
+        assert sum(b.values()) == pytest.approx(1.0)
+        assert sum(f.values()) == pytest.approx(1.0)
+        # aplatissement : le max baisse et le min monte (quel que soit le favori)
+        assert max(f.values()) <= max(b.values()) + 1e-12
+        assert min(f.values()) >= min(b.values()) - 1e-12
+        assert max(f.values()) - min(f.values()) <= max(b.values()) - min(b.values()) + 1e-12
+
+
+def test_evaluate_1x2_temperature_changes_model_logloss():
+    ds = _dataset()
+    cfg = make_cfg({})
+    records = run_model_pass(ds, {"2526"}, 0.65, 0.0, cfg, elo_weight=0.4)
+    r1 = evaluate_1x2(records, 0.0, "power", 0, temperature=1.0)
+    r2 = evaluate_1x2(records, 0.0, "power", 0, temperature=2.0)
+    assert r1["logloss"]["model"] != pytest.approx(r2["logloss"]["model"])
+    assert r2["logloss"]["model"] >= r1["logloss"]["model"] - 1e-12
