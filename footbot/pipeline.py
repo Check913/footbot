@@ -25,6 +25,7 @@ from .engine.weather import assess_weather, weather_payload, weather_summary
 from .engine.strength import TeamProfile, build_profiles
 from .engine.absences import absence_factors, count_absences
 from .engine.calibration import Calibrator
+from .engine.perf import profit_units
 from .crossref import corroboration_bonus
 from .evidence import EvidenceStore, completeness_score, now_utc
 from .models import Evidence, Match, MatchStats, Quote, utcnow
@@ -1001,13 +1002,44 @@ class Pipeline:
         return len(names)
 
     # ================= resultats =================
+    def _settle_recos(self, match_id: str, hg: float, ag: float,
+                      stats: Optional[Dict] = None) -> int:
+        """Regle les recos du match : hit (1 gagne, 0.5 push, 0 perdu,
+        quart = moyenne des sous-lignes) et profit en unites.
+        Idempotent : recalcule a chaque passage (suit une correction de score).
+        Retourne le nombre de recos reglees."""
+        rows = self.db.query(
+            "SELECT market_key, line, odds, payload FROM recommendations "
+            "WHERE match_id=?", (match_id,))
+        n = 0
+        for r in rows:
+            try:
+                payload = json.loads(r["payload"] or "{}")
+            except Exception:
+                payload = {}
+            outcome = payload.get("outcome")
+            if not outcome:
+                continue
+            odds = float(r["odds"] or 0.0)
+            if odds <= 1.0:
+                continue
+            hit = _hit_of(r["market_key"], r["line"], outcome, hg, ag, stats=stats)
+            if hit is None:
+                continue
+            self.db.settle_recommendation(
+                match_id, r["market_key"], float(hit),
+                profit_units(float(hit), odds))
+            n += 1
+        return n
+
     def results_update(self, now: datetime) -> Dict[str, int]:
         """Resultats des matchs termines (fenetre 36h passes), CROISES entre
         sources (desaccord journalise, jamais invente) ; chaque recommandation
         resolue alimente la calibration Beta-Binomial."""
         before = (now - timedelta(hours=2)).isoformat()
         rows = self.db.pending_outcomes(before)[:80]
-        stats = {"checked": 0, "recorded": 0, "conflicts": 0, "calibrated": 0}
+        stats = {"checked": 0, "recorded": 0, "conflicts": 0, "calibrated": 0,
+                 "settled": 0}
         for row in rows:
             m = match_from_row(row)
             stats["checked"] += 1
@@ -1047,6 +1079,10 @@ class Pipeline:
                         stats["clv"] = (stats.get("clv", 0) or 0) + self._record_clv(m.match_id)
                     except Exception as e:
                         self.log.debug("clv %s : %r", m.match_id, e)
+                    try:
+                        stats["settled"] += self._settle_recos(m.match_id, hg, ag, stats=st_ov)
+                    except Exception as e:
+                        self.log.debug("settle %s : %r", m.match_id, e)
                     if self.team is not None:
                         try:
                             stats["learned"] = (stats.get("learned", 0) or 0) + \
@@ -1114,6 +1150,10 @@ class Pipeline:
                 stats["clv"] = (stats.get("clv", 0) or 0) + self._record_clv(m.match_id)
             except Exception as e:
                 self.log.debug("clv %s : %r", m.match_id, e)
+            try:
+                stats["settled"] += self._settle_recos(m.match_id, hg, ag, stats=primary_stats)
+            except Exception as e:
+                self.log.debug("settle %s : %r", m.match_id, e)
             if self.team is not None:
                 try:
                     stats["learned"] = (stats.get("learned", 0) or 0) + \

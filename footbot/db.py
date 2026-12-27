@@ -122,6 +122,12 @@ class DB:
             self._conn.execute("ALTER TABLE recommendations ADD COLUMN closing_odds REAL")
         if "clv" not in cols:
             self._conn.execute("ALTER TABLE recommendations ADD COLUMN clv REAL")
+        if "hit" not in cols:
+            self._conn.execute("ALTER TABLE recommendations ADD COLUMN hit REAL")
+        if "profit" not in cols:
+            self._conn.execute("ALTER TABLE recommendations ADD COLUMN profit REAL")
+        if "settled_at" not in cols:
+            self._conn.execute("ALTER TABLE recommendations ADD COLUMN settled_at TEXT")
         ocols = {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}
         if "stats" not in ocols:
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN stats TEXT")
@@ -512,6 +518,25 @@ class DB:
         r = rows[0]
         return {"n": int(r["n"] or 0), "avg": float(r["avg_clv"] or 0.0),
                 "beat": int(r["beat"] or 0)}
+
+    # ---------- reglement des recos (performance en production) ----------
+    def settle_recommendation(self, match_id: str, market_key: str,
+                              hit: float, profit: float) -> None:
+        """Enregistre le reglement d'une reco (hit 1/0.5/0, profit en unites)."""
+        self.exec(
+            "UPDATE recommendations SET hit=?, profit=?, settled_at=? "
+            "WHERE match_id=? AND market_key=?",
+            (float(hit), float(profit), _now_iso(), match_id, market_key))
+
+    def perf_rows(self) -> List[Dict[str, Any]]:
+        """Recos reglees + drapeau 'sent' (poussee Telegram, initial ou maj)."""
+        rows = self.query(
+            "SELECT r.*, CASE WHEN EXISTS ("
+            " SELECT 1 FROM sent_messages s WHERE s.match_id = r.match_id"
+            " AND (s.market_key = r.market_key OR s.market_key = r.market_key || '|UPD')"
+            ") THEN 1 ELSE 0 END AS sent "
+            "FROM recommendations r WHERE r.hit IS NOT NULL")
+        return [dict(r) for r in rows]
 
     # ---------- sante sources ----------
     def record_health(self, source: str, ok: bool, error: str = "") -> None:

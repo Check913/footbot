@@ -6,7 +6,7 @@ forcer un cycle immediat. Aucune action ne requiert l'utilisateur.
 Securite : seules les mises a jour provenant du chat_id configure sont traitees ;
 toute autre origine est ignoree (journalisee).
 
-Commandes : /start /help /menu /status /today /recs /match <texte|id> /stats
+Commandes : /start /help /menu /status /today /recs /match <texte|id> /stats /perf
             /health /config /once /corriger <texte|id> <hg>-<ag> /value /agents
 Bouton inline « Corriger le résultat » sous chaque reco envoyée -> le score
 répondu en chat devient la référence officielle du match (result_overrides).
@@ -25,6 +25,7 @@ HELP = """FootBot — commandes (bot 100% autonome, Telegram = telecommande)
 /recs — dernieres recommandations (envoyees / en attente)
 /match <equipe ou id> — analyse detaillee d'un match
 /stats — volumetrie DB + top Elo interne
+/perf — performance des recos reglees (ROI, reussite, CLV)
 /value — radar des values du moment (conscience + agents)
 /chasse — chasse MANUELLE : cycle complet forcé + top values envoyées ici
 /agents — credibilite des agents + lecons de la conscience
@@ -111,7 +112,7 @@ class Commands:
             "/menu": self.cmd_help,
             "/status": self.cmd_status, "/today": self.cmd_today,
             "/recs": self.cmd_recs, "/match": self.cmd_match,
-            "/stats": self.cmd_stats, "/health": self.cmd_health,
+            "/stats": self.cmd_stats, "/perf": self.cmd_perf, "/health": self.cmd_health,
             "/config": self.cmd_config, "/once": self.cmd_once,
             "/corriger": self.cmd_corriger,
             "/value": self.cmd_value, "/agents": self.cmd_agents,
@@ -400,6 +401,41 @@ class Commands:
         if clv and clv.get("n"):
             lines += ["", f"CLV moyen : {clv['avg']:+.1%} sur {clv['n']} paris "
                           f"(cloture battue {clv['beat']}/{clv['n']})"]
+        return self._cap("\n".join(lines))
+
+    def cmd_perf(self, arg: str = "") -> str:
+        """Performance des recos reglees (ROI, reussite, CLV) — pas un edge."""
+        from .engine.perf import summarize
+        try:
+            rows = self.db.perf_rows()
+        except Exception:
+            rows = []
+        s = summarize(rows)
+        if not s["all"]["n"]:
+            return ("📊 Performance : aucune reco reglee pour l'instant "
+                    "(les recos sont reglees a la reception du resultat).")
+
+        def fmt(a):
+            if not a["n"]:
+                return "n=0"
+            out = (f"n={a['n']} | ROI {a['roi']:+.1%} ({a['profit']:+.2f}u) | "
+                   f"reussite {a['hit']:.1%}")
+            if a.get("pred") is not None:
+                out += f" | proba moy {a['pred']:.1%}"
+            if a.get("brier") is not None:
+                out += f" | Brier {a['brier']:.3f}"
+            if a.get("clv") is not None:
+                out += f" | CLV {a['clv']:+.1%} (n={a['clv_n']})"
+            return out
+
+        lines = ["📊 Performance des recos reglees :",
+                 "  Poussees Telegram : " + fmt(s["sent"]),
+                 "  Toutes recos : " + fmt(s["all"]), "", "Par marche :"]
+        for mk, a in s["by_market"].items():
+            lines.append(f"  {mk} n={a['n']} ROI {a['roi']:+.1%} | "
+                         f"reussite {a['hit']:.1%}")
+        lines += ["", "Echantillon court : ceci mesure les recos emises, pas un "
+                      "edge (walk-forward historique negatif)."]
         return self._cap("\n".join(lines))
 
     def cmd_value(self, arg: str = "") -> str:
